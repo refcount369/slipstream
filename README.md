@@ -1,0 +1,344 @@
+# slipstream
+
+A single-instrument execution engine in C++23. It consumes a binary market-data
+feed of quotes over TCP, keeps an L1 book and a rolling VWAP benchmark, and
+decides whether each of the firm's historical trades should have been taken,
+under a price band, a maximum order size and a participation cap. Every trade
+gets a `NewOrder` reply marked accepted or rejected.
+
+**Status:** M2 done. The server consumes both clients over TCP, keeps the L1
+book and the rolling quote VWAP for one symbol, and logs every processed event;
+an independent checker verifies every logged value. The trade decision logic
+(`NewOrder` replies) is M3
+
+## Codec
+
+```mermaid
+flowchart LR
+    R["recv()"] -- bytes --> FP[FrameParser]
+    FP -- "Frame: type + body span" --> D["dispatch()"]
+    D -- "decode by type" --> H["handler(msg)"]
+```
+
+| File | Role |
+|---|---|
+| `src/codec/messages.hpp` | Message structs and enums. Each struct lists its fields once, in wire order, in `kFields` |
+| `src/codec/wire.hpp` | Frame header layout, body sizes derived from `kFields`, checked against the spec |
+| `src/codec/codec.hpp` | `encode()`, `decode<M>()`, `dispatch()`, all generated from `kFields` |
+| `src/codec/frame_parser.*` | Reassembles frames from a TCP byte stream; fixed buffer, no allocation |
+| `src/codec/byte_io.hpp` | Little-endian load/store at a byte offset via `memcpy` |
+| `src/codec/symbol.hpp` | `char[12]` instrument symbol with validation |
+| `src/codec/error.hpp` | One-byte error enums for `std::expected` |
+| `src/net/tcp.*` | Blocking TCP: `TcpListener`, `TcpStream`, connect retry, half-close |
+| `src/net/wait.*`, `message_io.hpp` | `poll()` with a deadline; send a message / receive into a parser |
+| `src/replay/csv.*` | CSV rows to `Quote` / `Trade`, prices converted exactly to fixed point |
+| `src/replay/pacer.hpp` | When each row is due, relative to the file's first row |
+| `src/clients/` | MD and OE client logic, config parsing, console output |
+| `src/core/` | Exact decimal-to-fixed-point parsing; 128-bit helpers |
+| `src/engine/` | L1 book, per-quote VWAP, rolling window, feed clock, rounding: pure logic, no I/O |
+| `src/server/` | epoll loop, connections, operator console, event log, session report (Linux) |
+| `apps/` | The three executables: argument parsing and a call into the libraries |
+| `tools/check_vwap.py` | Independent reference checker for the server's event log |
+
+### Design decisions
+
+- **One field list per message.** Body size, encode and decode are generated
+  from `kFields`, so there is no separate offset table to drift out of sync
+  with the struct. A `static_assert` per message checks the derived size
+  against the spec.
+- **`memcpy` at byte offsets, not packed structs.** Casting a receive buffer to
+  a struct pointer is strict-aliasing UB, and packed fields are misaligned.
+  A fixed-size `memcpy` compiles to a single load or store.
+- **Strict validation at the boundary.** Decode rejects undefined enum values
+  and non-canonical symbols, so the engine never sees an impossible state, and
+  every message that decodes re-encodes to the same bytes (checked by the
+  fuzzer). Integers are not range-checked: a zero quantity is legal wire data,
+  and whether it makes sense is the engine's decision.
+- **`std::expected` with one-byte error enums.** Malformed input is an
+  expected event on a socket, not an exceptional one. No allocation, no
+  unwinding, and `[[nodiscard]]` forces every caller to handle the result.
+- **Template `dispatch()`.** The handler is called with the concrete message
+  type: no `std::variant`, no virtual call, and a handler that doesn't cover
+  every type is a compile error.
+- **FrameParser:**
+  - Fixed 4 KiB buffer.
+  - `writable()`/`commit()` let `recv()` write straight into it.
+  - The buffer rewinds whenever it drains, so a stream of whole frames never
+    needs a `memmove`.
+  - The header is validated as soon as its 4 bytes arrive.
+  - Errors are sticky, because a TCP stream can't be resynced after a bad
+    header.
+
+## Clients
+
+Both clients read the whole CSV at startup, connect to the server (retrying
+while it starts), and send their rows at the recorded spacing: a row stamped
+300 ms after the file's first row goes out 300 ms after the client starts.
+
+- **MD client** sends quotes and doesn't act on anything it receives.
+- **OE client** sends trades and prints every `NewOrder`, `Heartbeat`,
+  `SessionControl` and `ExecReport` the server sends back. One thread runs
+  one `poll()` loop that waits for "server sent something" and "next trade
+  is due" at the same time, so neither blocks the other. A `SessionControl`
+  CLOSE stops it sending.
+- **Teardown:** each client stays connected until the file's last timestamp,
+  then half-closes (`shutdown(SHUT_WR)`) and keeps reading until the server
+  closes. Since the server ends the session when either client leaves, a
+  client that hung up after its own last row would cut off the other one.
+- **Networking details:**
+  - `TCP_NODELAY` on every stream, so small frames aren't held back by Nagle's algorithm.
+  - `EINTR` retried internally.
+  - Writing to a closed peer returns an error instead of raising `SIGPIPE`
+    (`MSG_NOSIGNAL` on Linux, `SO_NOSIGPIPE` on macOS).
+
+```
+./build/release/slipstream_md_client --csv data/QandT.csv            # port 14200
+./build/release/slipstream_oe_client --csv data/QandT.csv            # port 14300
+```
+
+| Option | Meaning |
+|---|---|
+| `--host`, `--port` | Server address (default `127.0.0.1`, 14200 for MD, 14300 for OE) |
+| `--speed N` | Replay N times faster; `0` sends as fast as possible (default 1) |
+| `--symbol SYM` | Send only this symbol (default: every row) |
+| `--drain-ms MS` | After hanging up, how long to wait for the server to close (default 2000) |
+| `--connect-retries N` | Connection attempts while the server starts (default 50) |
+| `--quiet` | Don't print each order |
+
+## Server
+
+```mermaid
+flowchart LR
+    MD[MD client] -- quotes --> L1[(MD listener)]
+    OE[OE client] -- trades --> L2[(OE listener)]
+    IN[stdin] -- HALT / OPEN / CLOSE --> EP
+    L1 --> EP{{epoll loop: one thread}}
+    L2 --> EP
+    EP -- quote --> CLK[feed clock] --> WIN[VWAP window] --> LOG[(event log)]
+    EP -- quote --> BOOK[L1 book]
+    EP -- trade --> CLK
+    EP -- SessionControl --> OE
+```
+
+- **One thread, level-triggered epoll** over both listening sockets, both
+  client connections and the operator console. The thread sleeps in
+  `epoll_wait` until something is ready; nothing spins. Clients may connect in
+  either order. (Linux only: epoll. Everything else builds on macOS too.)
+- **Non-blocking sockets** with a fixed 64 KiB outgoing buffer per client,
+  flushed when epoll reports the socket writable. A client that stops reading
+  fills it and is dropped, instead of freezing the loop on a blocking `send()`.
+- **Each connection carries only its own message types:** quotes (and
+  heartbeats) on MD, trades (and heartbeats) on OE. Anything else, or a
+  malformed frame, ends the session: fail closed.
+- **Operator console:** `HALT` and `OPEN` are forwarded to the OE client as
+  `SessionControl` (the decisions they gate arrive in M3); `CLOSE` sends
+  `SessionControl` CLOSE and ends the session.
+
+### Rolling VWAP
+
+- **Each quote's VWAP:** (bid size × bid price + ask size × ask price) /
+  (bid size + ask size), kept at ×10⁸, four more digits than the ×10⁴ wire
+  prices. A one-sided quote reduces to that side's price; a quote with both
+  sides empty has no VWAP and is skipped.
+- **The benchmark is the equal-weight mean of those per-quote values** over the
+  window, as in the spec's worked example ($22.22).
+- **One rounding, ties to even.** Each per-quote VWAP is rounded once, to
+  nearest with ties to even, so thousands of rounded values summed in the
+  window don't drift. The running sum is exact: an entry subtracts exactly the
+  value it added. Decisions (M3) compare against sum / count by
+  cross-multiplying, so the mean is only divided for display and the log.
+- **Fixed ring buffer, 4096 entries,** a power of two so the index wraps with
+  a bitmask. No allocation ever. The busiest 30-second window in the spec data
+  holds 32 quotes, so this is 128× headroom.
+- **Lazy eviction:** on every event, entries with `ts < now − window` are
+  dropped (an entry exactly one window old stays). No timer, no spinning:
+  between events nobody reads the VWAP. Trades run eviction too, so a trade
+  after a quiet stretch never sees quotes older than one window.
+- **Full window: fail closed.** Refusing a quote would leave the VWAP wrong
+  until that quote would have aged out, and a wrong benchmark is worse than no
+  trade, so overflow ends the session with a non-zero exit.
+
+### Feed clock and arrival order
+
+Events are processed in **arrival order**, never held back to wait for the
+other connection: waiting is lost time. "Now" is the largest timestamp seen on
+either connection and **never moves backwards**. An event stamped earlier than
+now (a trade overtaken by a quote from the other client) is still processed and
+counted as a *clock regression* in the report. Because the order depends on
+arrival, the event log records the exact sequence processed, which is what the
+checker replays.
+
+### Session end
+
+- **Clean end** (a client disconnects, or operator CLOSE): no new clients or
+  commands, but the remaining client's messages are **still processed** until
+  it closes or the drain timeout passes. Both clients finish at the file's last
+  timestamp, so one client's last messages and the other's disconnect arrive
+  together; ending at the first disconnect would drop them.
+- **Error end** (protocol violation, window overflow, slow consumer): stop
+  processing at once.
+- Either way, queued output is flushed, each connection is half-closed, and the
+  server reads until the client closes, so no one sees a reset. Then the
+  report prints; the exit status is 0 for a clean end, 1 otherwise.
+
+### Event log
+
+`--event-log FILE` writes one CSV line per processed event, in processing
+order. Every number is the exact integer the engine used (prices ×10⁴,
+VWAPs ×10⁸, the window sum), so each line can be recomputed and checked.
+Column names follow OpenTelemetry's dotted attribute style
+(`event.seq`, `window.count`, `vwap.px`, …) so the log could map onto an OTel
+exporter later. Lines are formatted into a stack buffer, with no allocation.
+
+### Running it
+
+```
+./build/release/slipstream --symbol SYNTH1 --max-quantity 500 --participation-cap 0.15 \
+    --vwap-window-ms 30000 --band-bps 25.5 --event-log events.csv
+./build/release/slipstream_md_client --csv data/QandT.csv &
+./build/release/slipstream_oe_client --csv data/QandT.csv
+python3 tools/check_vwap.py --log events.csv --window-ms 30000 --csv data/QandT.csv
+```
+
+The flags match the spec (`--md-host/--md-port`, `--oe-host/--oe-port`,
+`--transport tcp`). `--band-bps 25.5` and `--participation-cap 0.15` are
+parsed straight to fixed point (2550 hundredths of a bp, 1500 bps): no floats.
+
+## Assumptions
+
+1. **Wire sizes come from the field tables.** The spec's headings give Trade as
+   49 bytes and NewOrder as 42, but their own field tables sum to 41 and 50.
+   Both sides encode the fields, so the field tables win.
+2. **Symbols** are 1–12 printable ASCII characters (`!` to `~`, no spaces),
+   NUL-padded. Anything else is rejected as a corrupt frame.
+3. **The host is little-endian**, like the wire (x86-64, Apple ARM). Enforced
+   by `static_assert`.
+4. **Every message type has a fixed body size.** A header whose `body_len`
+   doesn't match its type, an unknown type or a wrong version ends the
+   connection. There is no resynchronization.
+5. **`ts_ns` is nanoseconds since midnight.** The CSV has only a time of day,
+   not a date. Timestamps given as plain integers are passed through as nanoseconds.
+6. **Trade ids are 1-based file order.** The CSV has no id column, so
+   `Trade.id` is the trade's position in the file, and a `NewOrder`'s
+   `trade_id` points back at the row that produced it.
+7. **Both clients pace from the file's first row** (whatever its type), so
+   their schedules line up even though each sends only its own rows. Clients
+   started at different moments are skewed by the gap between their starts.
+8. **Prices have at most 4 decimal places.** A fifth digit is rejected, not
+   rounded, since the fixed-point scale can't represent it.
+9. **The VWAP is built from quotes only** (spec §1: there are no market trades).
+   It is the equal-weight mean of per-quote VWAPs, matching the spec's worked
+   example. See *Known issues* for what that weighting measures.
+10. **Each quote is a full snapshot** of the best bid and offer, so it replaces
+    the book. A size of 0 on one side means that side is empty.
+11. **Unusual books are stored, not rejected:** one-sided, locked (bid = ask)
+    and crossed (bid > ask) quotes are kept and flagged. M3 acts only on a
+    valid book.
+12. **Market-data timestamps are trusted to be sorted within one connection.**
+    Across the two connections, order is whatever arrives first (see *Feed clock*).
+
+### Open decisions (M3)
+
+| Question | Options |
+|---|---|
+| Participation | Rolling window (decided; the spec's flag table says cumulative, so this needs its justification written down). Still open: what counts as market volume when there are no market trades |
+| Warm-up start | First message on the feed vs. first trade |
+
+### Known issues
+
+- **Equal-weight VWAP measures update frequency, not volume or time.** A quote
+  that rests unchanged for 25 s counts once; twenty updates in one second count
+  twenty times. It's kept because it is what the spec's example computes.
+- **Results depend on arrival order across the two connections.** Two runs can
+  differ slightly when a quote and a trade from different clients arrive in a
+  different order; the report's *clock regressions* count shows how often it
+  happened, and the event log records the actual order.
+- **Logging happens on the hot path** (formatted into a stack buffer, written
+  through a 1 MiB stdio buffer). Its cost is measured in M4; moving it to a
+  separate thread is in `docs/performance-backlog.md`.
+
+## Build
+
+Requires CMake 3.25+ and Clang/LLVM (libFuzzer and clang-tidy are LLVM-only).
+The presets build against libc++.
+
+```
+cmake --preset debug   && cmake --build --preset debug && ctest --preset debug
+cmake --preset release && cmake --build --preset release
+```
+
+| Preset | What it does |
+|---|---|
+| `debug` | ASan + UBSan, `-Werror`, unit tests |
+| `release` | `-O3`, no sanitizers; the only build to use for latency numbers |
+| `tidy` | Runs clang-tidy (`.clang-tidy`) on every source as it compiles |
+| `fuzz` | Builds the libFuzzer target |
+
+**macOS:** install Homebrew's LLVM (`brew install llvm`). Apple's clang has no
+libFuzzer or clang-tidy. Point the build at it in a local, untracked
+`CMakeUserPresets.json`:
+
+```json
+{ "version": 6, "configurePresets": [ { "name": "mac", "inherits": "debug",
+  "cacheVariables": {
+    "CMAKE_CXX_COMPILER": "/opt/homebrew/opt/llvm/bin/clang++",
+    "CLANG_TIDY_EXE": "/opt/homebrew/opt/llvm/bin/clang-tidy" } } ] }
+```
+
+**Ubuntu 24.04:** `sudo apt install libc++-21-dev libc++abi-21-dev libunwind-21-dev libclang-rt-21-dev clang-tidy-21`
+
+## Testing
+
+- **Byte-exact layout:** a Quote is compared against hand-written spec bytes.
+  A round-trip test alone can't catch a wrong offset, because encode and
+  decode would agree on the mistake.
+- **Split frames:** a two-frame stream is split at every byte position, and
+  also fed one byte at a time.
+- **Error paths:** bad version, unknown type and wrong body length, including
+  stickiness and rejection before the body arrives.
+- **Network:** loopback tests for half-close, partial writes (a 4 MiB
+  `send_all`), writing to a closed peer (the test would die on `SIGPIPE`),
+  connect retry while a server starts, refused and unresolvable hosts.
+- **CSV:** exact price conversion (`0.3` is `3000`, never `2999`), both
+  timestamp formats, every malformed-row case.
+- **Engine:** rounding ties, the spec's worked example quote by quote, the
+  eviction boundary, a full window refusing entries, and a 20,000-step churn
+  test that checks the running sum against a fresh recomputation every step.
+- **Server:** the test plays both clients over loopback. It covers the spec
+  example over the wire, symbol filtering, empty quotes, eviction triggered by
+  a trade, the clock never moving backwards, wrong message types and malformed
+  frames ending the session, window overflow, clients connecting in either
+  order, HALT/CLOSE from the console, the exact event log contents, and a
+  regression test for messages in flight when the other client leaves.
+- **Reference checker:** `tools/check_vwap.py` recomputes every logged value
+  with exact fractions, sharing no code with the engine, and checks the logged
+  inputs against the CSV. The full spec file, replayed through the real
+  binaries for all five symbols (10,000 events, a 5 s window, thousands of
+  evictions), matched on every line. Tampering a single window sum by 10⁻⁸ of
+  a dollar, or dropping one event, makes it fail.
+- **Clients end to end:** the test plays the server over loopback. It checks
+  quotes arrive in order with the right fields, rows arrive no earlier than
+  their recorded spacing, NewOrder replies are counted, SessionControl CLOSE
+  stops sending, and the OE client stays connected until the file ends.
+- **Fuzzing:** random input in random-sized chunks. Every message that decodes
+  must re-encode to identical bytes. Seeds come from an independent Python
+  encoder written from the spec:
+
+```
+python3 fuzz/make_seeds.py
+cmake --preset fuzz && cmake --build --preset fuzz
+./build/fuzz/fuzz_frame_parser build/corpus fuzz/corpus -max_total_time=60
+```
+
+The first directory collects new inputs the fuzzer finds; the second holds the
+committed seeds and is only read.
+
+## Roadmap
+
+| Milestone | Scope | Status |
+|---|---|---|
+| M1 | Codec, frame parser, CSV replay clients (MD and OE) | Done |
+| M2 | Server, L1 book, rolling VWAP (O(1) amortized ring buffer) | Done |
+| M3 | Warm-up, band and price checks, max quantity, participation cap, session control | |
+| M4 | UDP multicast market data with sequence numbers, latency measurement (see `docs/performance-backlog.md`) | |
+

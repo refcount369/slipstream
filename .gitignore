@@ -1,0 +1,17 @@
+build/
+CMakeUserPresets.json
+bak-CMakePresets.json
+.venv/
+.DS_Store
+.clang-tidy
+data/
+plan.md
+crash-*
+leak-*
+timeout-*
+
+docs/
+bin/
+lib/
+include/
+pyvenv.cfg
