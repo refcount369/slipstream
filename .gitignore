@@ -3,8 +3,6 @@ CMakeUserPresets.json
 bak-CMakePresets.json
 .venv/
 .DS_Store
-.clang-tidy
-data/
 plan.md
 crash-*
 leak-*
@@ -15,3 +13,4 @@ bin/
 lib/
 include/
 pyvenv.cfg
+tmp*

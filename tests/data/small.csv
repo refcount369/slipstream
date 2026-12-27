@@ -1,0 +1,10 @@
+# Test fixture in the spec's format: preamble, header, quote and trade rows.
+#
+Timestamp,Type,Symbol,BidPrice,BidQty,AskPrice,AskQty,Price,Qty,Aggressor
+09:30:00.000,Q,SYNTH4,34.18,900,34.19,1100,,,
+09:30:00.100,Q,SYNTH1,101.23,175,101.25,150,,,
+09:30:00.150,T,SYNTH4,,,,,34.19,200,B
+09:30:00.200,Q,SYNTH4,34.19,1000,34.2,1100,,,
+09:30:00.250,T,SYNTH1,,,,,101.23,50,S
+09:30:00.300,T,SYNTH4,,,,,34.18,75,S
+09:30:00.600,Q,SYNTH4,34.21,200,34.22,600,,,
