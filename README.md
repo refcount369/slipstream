@@ -6,10 +6,70 @@ decides whether each of the firm's historical trades should have been taken,
 under a price band, a maximum order size and a participation cap. Every trade
 gets a `NewOrder` reply marked accepted or rejected.
 
-**Status:** M2 done. The server consumes both clients over TCP, keeps the L1
-book and the rolling quote VWAP for one symbol, and logs every processed event;
-an independent checker verifies every logged value. The trade decision logic
-(`NewOrder` replies) is M3
+
+flowchart LR
+    CSV[("CSV file<br/>quotes + trades")]
+    MD["Market-data client"]
+    OE["Order-entry client"]
+    OPS["Operator console<br/>HALT / OPEN / CLOSE"]
+
+    subgraph SERVER["Server: C++23, one thread"]
+        subgraph NET["Network layer"]
+            SOCK["Sockets + epoll loop"]
+            FRAME["Stream framing"]
+            PARSE["Message parsing"]
+            OUT["Outbound messages<br/>SessionControl<br/>planned: NewOrder, Heartbeat"]
+        end
+        subgraph BIZ["Business layer"]
+            BOOK["L1 order book"]
+            VWAP["Rolling VWAP"]
+            DEC["Decision engine (planned)<br/>participation, price band, max quantity"]
+        end
+    end
+
+    CSV --> MD
+    CSV --> OE
+    MD -- "quotes, one-way TCP" --> SOCK
+    OE -- "trades, TCP" --> SOCK
+    SOCK --> FRAME --> PARSE
+    PARSE -- quotes --> BOOK
+    PARSE -- "quotes, trade times" --> VWAP
+    PARSE -. trades .-> DEC
+    BOOK -.-> DEC
+    VWAP -.-> DEC
+    DEC -.-> OUT
+    OPS --> OUT
+    OUT -- "replies, same TCP connection" --> OE
+    VWAP --> LOG[("Event log")]
+    LOG --> CHK["Python checker"]
+
+    classDef planned stroke-dasharray: 5 5
+    class DEC planned
+
+## Quick Start
+
+Requires Linux (the server uses `epoll`) and Clang with libc++; see
+[Build](#build). The clients and most tests also build on macOS.
+
+```
+cmake --preset release && cmake --build --preset release
+```
+
+Start the server:
+
+```
+./build/release/slipstream --symbol SYNTH4 --max-quantity 500 --participation-cap 0.15 \
+    --vwap-window-ms 30000 --band-bps 25.5
+```
+
+In a second terminal, replay the sample file:
+
+```
+./build/release/slipstream_md_client --csv tests/data/small.csv &
+./build/release/slipstream_oe_client --csv tests/data/small.csv
+```
+
+The server's report should show 3 quotes, 2 trades and a final VWAP of 34.1994
 
 ## Codec
 
