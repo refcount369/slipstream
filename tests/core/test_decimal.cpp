@@ -32,6 +32,13 @@ TEST(Decimal, RejectsMalformedAndOverflow) {
   EXPECT_FALSE(parse_decimal("1", 10).has_value());  // scale beyond 10^9
 }
 
+TEST(Decimal, ChecksTheFractionForOverflow) {
+   EXPECT_EQ(parse_decimal("922337203685477.5807", 4), std::numeric_limits<std::int64_t>::max());
+   EXPECT_FALSE(parse_decimal("922337203685477.5808", 4).has_value());
+   EXPECT_FALSE(parse_decimal("922337203685477.9999", 4).has_value());
+   EXPECT_FALSE(parse_decimal("-922337203685477.9999", 4).has_value());
+}
+
 TEST(Int128, FormatsAllMagnitudes) {
   std::array<char, 40> buf{};
   EXPECT_EQ(format_i128(0, buf), "0");
@@ -41,3 +48,4 @@ TEST(Int128, FormatsAllMagnitudes) {
   const i128 min = -(i128{1} << 126) * 2;  // the most negative i128
   EXPECT_EQ(format_i128(min, buf), "-170141183460469231731687303715884105728");
 }
+

@@ -38,7 +38,7 @@ std::optional<std::int64_t> parse_decimal(std::string_view s, unsigned decimals)
     scale *= 10;
   }
 
-  // whole part, checking overflow of whole * scale + (scale - 1)
+  // whole part, checking overflow of whole * scale
   constexpr std::int64_t kMax = std::numeric_limits<std::int64_t>::max();
   std::int64_t units = 0;
   for (const char c : whole) {
@@ -55,6 +55,10 @@ std::optional<std::int64_t> parse_decimal(std::string_view s, unsigned decimals)
     fraction = fraction * 10 + (i < frac.size() ? frac[i] - '0' : 0);
   }
 
+  // units * scale fits on its own; adding the fraction can still overflow
+  if (units > (kMax - fraction) / scale) {
+     return std::nullopt;
+  }
   const std::int64_t value = units * scale + fraction;
   return negative ? -value : value;
 }
