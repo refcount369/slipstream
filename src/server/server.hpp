@@ -1,4 +1,5 @@
 #pragma once
+
 // The slipstream server: one thread, one epoll loop over
 //   - the MD and OE listening sockets (clients may connect in either order),
 //   - the two client connections, once accepted,
@@ -58,10 +59,9 @@ private:
     explicit Connection(net::TcpStream s) noexcept : stream(std::move(s)) {}
     net::TcpStream stream;
     codec::FrameParser parser;
-    std::uint64_t last_ts_ns 0;  // timestamps on one stream may not go backwards
     net::OutBuffer<kOutBufferBytes> out;
-    bool want_write = false;     // registered for EPOLLOUT
-    bool peer_closed = false;    // the client sent FIN
+    bool want_write = false;   // registered for EPOLLOUT
+    bool peer_closed = false;  // the client sent FIN
   };
 
   enum Token : std::uint8_t { kMdListener = 1, kOeListener, kMd, kOe, kControl };
