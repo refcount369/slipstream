@@ -1,5 +1,4 @@
 #pragma once
-
 // Top of book (L1) for one symbol: the best bid and best ask.
 //
 // Each quote is a full snapshot of both sides (the CSV gives the current best
@@ -19,6 +18,7 @@
 namespace slipstream::engine {
 
 enum class BookState : std::uint8_t {
+  BadPrice,
   Empty,     // no quote yet
   OneSided,  // a side has size 0: nobody bidding, or nobody offering
   Locked,    // bid price == ask price
@@ -30,6 +30,8 @@ enum class BookState : std::uint8_t {
   switch (s) {
   case BookState::Empty:
     return "empty";
+  case BookState::BadPrice:
+    return "bad_price";
   case BookState::OneSided:
     return "one_sided";
   case BookState::Locked:
@@ -54,6 +56,9 @@ public:
 
 private:
   static constexpr BookState classify(const codec::Quote& q) noexcept {
+    if ((q.bid_qty > 0 && q.bid_px <= 0) || (q.ask_qty > 0 && q.ask_px <= 0)) {
+        return BookState::BadPrice;
+    }
     if (q.bid_qty == 0 || q.ask_qty == 0) {
       return BookState::OneSided;
     }

@@ -57,6 +57,7 @@ struct SessionReport {
   std::uint64_t quotes = 0;            // for our symbol, processed
   std::uint64_t quotes_other = 0;      // other symbols, counted and dropped
   std::uint64_t quotes_empty = 0;      // both sides size 0: book updated, no VWAP entry
+  std::uint64_t quotes_bad_price = 0;  // price logged but no vwap entry
   std::uint64_t trades = 0;
   std::uint64_t trades_other = 0;
   std::uint64_t heartbeats = 0;

@@ -181,6 +181,18 @@ TEST(Server, EmptyQuoteUpdatesNothingInTheWindow) {
   EXPECT_FALSE(r.vwap_px.has_value());
 }
 
+TEST(server, BadPriceQuoteStaysOutOfTheWindow) {
+    Harness h{base_config()};
+    auto md = h.connect_md();
+    send(md, quote("SYNTH1", 1 * kSec, 10, -5, 10, 10));
+    ASSERT_TRUE(md.shutdown_write().has_value());
+
+    const auto& r = h.finish();
+    EXPECT_EQ(r.reason. EndReason::MdDisconnected);
+    EXPECT_EQ(r.quotes_bad_price, 1u);
+    EXPECT_EQ(r.window_count, 0u);
+}
+
 // A trade after a quiet stretch evicts quotes older than one window.
 TEST(Server, TradeAdvancesTheClockAndEvictsStaleQuotes) {
   auto cfg = base_config();

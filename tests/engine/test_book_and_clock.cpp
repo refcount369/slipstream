@@ -34,6 +34,16 @@ TEST(L1Book, EachQuoteReplacesTheBookAndIsClassified) {
   EXPECT_EQ(book.top()->bid_px, 102);  // stored, not rejected
 }
 
+TEST(L1Book, ZeroOrNegativePriceOnASideWithSizeIsBad) {
+    engine::L1Book book;
+    book.update(quote(10, -5, 10, 10));
+    EXPECT_EQ(book.state(), BookState::BadPrice);
+    book.update(quote(10, 100, 10, 0));
+    EXPECT_EQ(book.state(), BookState::BadPrice);
+    book.update(quote(0, 0, 10, 101));  // an empty side's price doesnt matter
+    EXPECT_EQ(book.state(), BookState::OneSided);
+}
+
 TEST(FeedClock, NeverMovesBackwardsAndCountsRegressions) {
   engine::FeedClock clock;
   EXPECT_EQ(clock.observe(100), 100u);

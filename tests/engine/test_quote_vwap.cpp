@@ -34,6 +34,12 @@ TEST(QuoteVwap, EmptyQuoteHasNoVwap) {
   EXPECT_EQ(quote_vwap(quote(0, 100'000, 0, 101'000)).error(), engine::QuoteVwapError::EmptyQuote);
 }
 
+TEST(QUOTEVwap, ZeroOrNegativePriceHasNoVwap) {
+    EXPECT_EQ(quote_vwap(quote(1, -50'000, 1, 100'000)).error(), engine::QuoteVwapError::BadPrice);
+    EXPECT_EQ(quote_vwap(quote(1, 100'000, 1, 0)).error(), engine::QuoteVwapError::BadPrice);
+    EXPECT_EQ(*quote_vwap(quote(0, 0, 50, 101'000)), 1'010'000'000);
+}
+
 TEST(QuoteVwap, HugePricesAreReportedNotWrapped) {
   const auto huge = std::numeric_limits<std::int64_t>::max();
   EXPECT_EQ(quote_vwap(quote(1, huge, 1, huge)).error(), engine::QuoteVwapError::OutOfRange);

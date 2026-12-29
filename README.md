@@ -293,7 +293,8 @@ parsed straight to fixed point (2550 hundredths of a bp, 1500 bps): no floats.
     the book. A size of 0 on one side means that side is empty.
 11. **Unusual books are stored, not rejected:** one-sided, locked (bid = ask)
     and crossed (bid > ask) quotes are kept and flagged. M3 acts only on a
-    valid book.
+    valid book. A side with size but a price of zero or less marks to book 'bad_price'.
+    That quote is logged but left out of the VWAP
 12. **Market-data timestamps are trusted to be sorted within one connection.**
     Across the two connections, order is whatever arrives first (see *Feed clock*).
 

@@ -41,11 +41,13 @@ def round_half_even(x: Fraction) -> int:
         return floor
     return floor if floor % 2 == 0 else floor + 1
 
+def bad_price(bid_qty, bid_px, ask_qty, ask_px):
+    return (bid_qty > 0 and bid_px <= 0) or (ask_qty > 0 and ask_px <= 0)
 
 def quote_vwap_e8(bid_qty, bid_px, ask_qty, ask_px):
     """Per-quote VWAP at x10^8, or None for an empty quote. Prices are x10^4."""
     qty = bid_qty + ask_qty
-    if qty == 0:
+    if qty == 0 or bad_price(bid_qty, bid_px, ask_qty, ask_px):
         return None
     exact = Fraction(bid_qty * bid_px + ask_qty * ask_px, qty)  # x10^4
     return round_half_even(exact * (VWAP_SCALE // PX_SCALE))
@@ -58,6 +60,8 @@ def mean_px(total_e8, count):
 
 
 def book_state(bid_qty, bid_px, ask_qty, ask_px):
+    if bad_price(bid_qty, bid_px, ask_qty, ask_px):
+        return "bad_price"
     if bid_qty == 0 or ask_qty == 0:
         return "one_sided"
     if bid_px == ask_px:

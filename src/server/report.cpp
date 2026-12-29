@@ -20,8 +20,8 @@ std::string format_px(std::int64_t px) {
 void print_report(const SessionReport& r, std::FILE* out) {
   std::println(out, "=== SLIPSTREAM SESSION REPORT ===");
   std::println(out, "symbol              {}", r.symbol);
-  std::println(out, "quotes              {}   (other symbols dropped: {}, empty: {})", r.quotes,
-               r.quotes_other, r.quotes_empty);
+  std::println(out, "quotes              {}   (other symbols dropped: {}, empty: {}, bad_price: {})",
+               r.quotes, r.quotes_other, r.quotes_empty, r.quotes_bad_price);
   std::println(out, "trades              {}   (other symbols dropped: {})", r.trades, r.trades_other);
   std::println(out, "heartbeats          {}", r.heartbeats);
   std::println(out, "clock regressions   {}", r.clock_regressions);

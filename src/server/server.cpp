@@ -356,6 +356,8 @@ void Server::on_quote(const codec::Quote& q) {
     }
   } else if (vwap.error() == engine::QuoteVwapError::EmptyQuote) {
     ++m_report.quotes_empty;
+  } else if (vwap.error() == engine::QuoteVwapError::BadPrice) {
+      ++m_report.quotes_bad_prices;
   } else {
     end(EndReason::VwapOutOfRange, std::format("quote at feed time {} ns", q.ts_ns));
   }
