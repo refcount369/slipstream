@@ -6,6 +6,9 @@ decides whether each of the firm's historical trades should have been taken,
 under a price band, a maximum order size and a participation cap. Every trade
 gets a `NewOrder` reply marked accepted or rejected.
 
+ Updated upstream
+
+```mermaid
 
 flowchart LR
     CSV[("CSV file<br/>quotes + trades")]
@@ -45,6 +48,9 @@ flowchart LR
 
     classDef planned stroke-dasharray: 5 5
     class DEC planned
+
+
+```
 
 ## Quick Start
 
