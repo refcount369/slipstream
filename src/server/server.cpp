@@ -234,20 +234,18 @@ void Server::read_client(Token which) {
       end(EndReason::ProtocolViolation,
           std::format("{} connection sent a message type it may not send", name_of(which == kMd)));
     };
-    std::expected<void, codec::DecodeError> handled;
-    if (which == kMd) {
-      handled = codec::dispatch(*ready, codec::overloaded{
-                                            [this](const codec::Quote& q) { on_quote(q); },
-                                            [this](const codec::Heartbeat&) { ++m_report.heartbeats; },
-                                            wrong_type,
-                                        });
-    } else {
-      handled = codec::dispatch(*ready, codec::overloaded{
-                                            [this](const codec::Trade& t) { on_trade(t); },
-                                            [this](const codec::Heartbeat&) { ++m_report.heartbeats; },
-                                            wrong_type,
-                                        });
-    }
+    
+    // merge of the two streams relies on each one being sorted
+    auto in_order = [this, which, &c](std::uint64_t ts_ns) {
+      if (ts_ns < c->last_ts_ns) {
+        c->peer_closed = truel
+          end(EndReason::ProtocolViolation,
+              std::format("{} timestamps went backwards: {} after {}", name_of(which == kMd), ts_ns,
+                          c->last_ts_ns));
+        return false;
+      }
+      c->last_ts_ns = ts_ns;
+
     if (!handled) {
       c->peer_closed = true;
       end(EndReason::ProtocolViolation,
