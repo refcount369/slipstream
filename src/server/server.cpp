@@ -234,20 +234,49 @@ void Server::read_client(Token which) {
       end(EndReason::ProtocolViolation,
           std::format("{} connection sent a message type it may not send", name_of(which == kMd)));
     };
+    
+    // merge of the two streams relies on each one being sorted
+    auto in_order = [this, which, &c](std::uint64_t ts_ns) {
+      if (ts_ns < c->last_ts_ns) {
+        c->peer_closed = true;
+        end(EndReason::ProtocolViolation,
+            std::format("{} timestamps went backwards: {} after {}", name_of(which == kMd), ts_ns,
+                        c->last_ts_ns));
+        return false;
+      }
+      c->last_ts_ns = ts_ns;
+      return true;
+    };
+    auto on_heartbeat = [this, &in_order](const codec::Heartbeat& h) {
+      if (in_order(h.ts_ns)) {
+        ++m_report.heartbeats;
+      }
+    };
+
     std::expected<void, codec::DecodeError> handled;
     if (which == kMd) {
       handled = codec::dispatch(*ready, codec::overloaded{
-                                            [this](const codec::Quote& q) { on_quote(q); },
-                                            [this](const codec::Heartbeat&) { ++m_report.heartbeats; },
+                                            [this, &in_order](const codec::Quote& q) {
+                                              if (in_order(q.ts_ns)) {
+                                                on_quote(q);
+                                              }
+                                            },
+                                            on_heartbeat,
                                             wrong_type,
                                         });
     } else {
       handled = codec::dispatch(*ready, codec::overloaded{
-                                            [this](const codec::Trade& t) { on_trade(t); },
-                                            [this](const codec::Heartbeat&) { ++m_report.heartbeats; },
+                                            [this, &in_order](const codec::Trade& t) {
+                                              if (in_order(t.ts_ns)) {
+                                                on_trade(t);
+                                              }
+                                            },
+                                            on_heartbeat,
                                             wrong_type,
                                         });
     }
+                                          
+
     if (!handled) {
       c->peer_closed = true;
       end(EndReason::ProtocolViolation,
@@ -357,7 +386,7 @@ void Server::on_quote(const codec::Quote& q) {
   } else if (vwap.error() == engine::QuoteVwapError::EmptyQuote) {
     ++m_report.quotes_empty;
   } else if (vwap.error() == engine::QuoteVwapError::BadPrice) {
-      ++m_report.quotes_bad_prices;
+      ++m_report.quotes_bad_price;
   } else {
     end(EndReason::VwapOutOfRange, std::format("quote at feed time {} ns", q.ts_ns));
   }

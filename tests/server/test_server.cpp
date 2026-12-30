@@ -181,16 +181,27 @@ TEST(Server, EmptyQuoteUpdatesNothingInTheWindow) {
   EXPECT_FALSE(r.vwap_px.has_value());
 }
 
-TEST(server, BadPriceQuoteStaysOutOfTheWindow) {
+TEST(Server, BadPriceQuoteStaysOutOfTheWindow) {
     Harness h{base_config()};
     auto md = h.connect_md();
     send(md, quote("SYNTH1", 1 * kSec, 10, -5, 10, 10));
     ASSERT_TRUE(md.shutdown_write().has_value());
 
     const auto& r = h.finish();
-    EXPECT_EQ(r.reason. EndReason::MdDisconnected);
+    EXPECT_EQ(r.reason, EndReason::MdDisconnected);
     EXPECT_EQ(r.quotes_bad_price, 1u);
     EXPECT_EQ(r.window_count, 0u);
+}
+
+TEST(Server, BackwardsTimestampOnOneStreamEndsTheSession) {
+  Harness h{base_config()};
+  auto md = h.connect_md();
+  send(md, quote("SYNTH1", 2 * k Sec, 10, 100, 10, 101));
+  send(md, quote("SYNTH1", 1 * k Sec, 10, 100, 10, 101));
+
+  const auto& r = h.finish();
+  EXPECT_EQ(r.reason, EndReason::ProtocolViolation);
+  EXPECT_EQ(r.quotes, 1u);
 }
 
 // A trade after a quiet stretch evicts quotes older than one window.
