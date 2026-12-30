@@ -34,7 +34,7 @@ public:
       return m_first_ts;
     }
     const auto elapsed = std::chrono::duration_cast<std::chrono::nanoseconds>(now - m_start);
-    return m_fisrt_ts + static_cast<std::uint64_t>(elapsed.count()) * m_speed;
+    return m_first_ts + static_cast<std::uint64_t>(elapsed.count()) * m_speed;
   }
 
   void wait_until_due(std::uint64_t ts_ns) const { std::this_thread::sleep_until(due(ts_ns)); }

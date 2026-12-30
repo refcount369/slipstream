@@ -49,7 +49,7 @@ std::expected<MdStats, std::string> run_md_client(const ClientConfig& cfg,
         stats.closed_by_server = true;
         return stats;
       }
-      return std;:unexpected{std::format("send: {}", net::describe(e))};
+      return std::unexpected{std::format("send: {}", net::describe(e))};
     };
 
     for (const auto& event : events) {
@@ -57,13 +57,13 @@ std::expected<MdStats, std::string> run_md_client(const ClientConfig& cfg,
       if (quote == nullptr || (cfg.symbol && quote->symbol != *cfg.symbol)) {
         continue;
       }
-      if (auto waited = waited_until_due(quote->ts_ns); !waited) {
+      if (auto waited = wait_until_due(quote->ts_ns); !waited) {
         return send_failed(waited.error());
       }
       if (auto sent = net::send_message(*stream, *quote); !sent) {
         return send_failed(sent.error());
       }
-      ++stats.quotes.sent;
+      ++stats.quotes_sent;
     }
     // hand up when the file ends, not when our last quote is sent: the server
     // ends the session when either client disconnects, so leaving early would

@@ -21,7 +21,7 @@ TEST(ClientConfig, ParsesAllOptions) {
   EXPECT_EQ(cfg->speed, 0u);
   EXPECT_EQ(cfg->symbol->view(), "SYNTH4");
   EXPECT_EQ(cfg->drain_timeout.count(), 50);
-  EXPECT_EQ(cfg->heartbeat_interval,count(), 25);
+  EXPECT_EQ(cfg->heartbeat_interval.count(), 25);
   EXPECT_TRUE(cfg->quiet);
 }
 

@@ -147,10 +147,10 @@ TEST(Clients, HeartbeatsFillGapsWithoutGoingBackwards) {
     ASSERT_TRUE(listener.has_value());
     std::uint64_t sent = 0;
     std::thread client([&] {
-        if )md){
+        if (md) {
           sent = clients::run_md_client(config_for(listener->port(), 1), events)->heartbeats_sent;
         } else {
-          sent = clients::run_oe_client(config_for(listener->port(), 1) events)->heartbeats_sent;
+          sent = clients::run_oe_client(config_for(listener->port(), 1), events)->heartbeats_sent;
         }
     });
     auto conn = listener->accept();

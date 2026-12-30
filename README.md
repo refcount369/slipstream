@@ -6,8 +6,6 @@ decides whether each of the firm's historical trades should have been taken,
 under a price band, a maximum order size and a participation cap. Every trade
 gets a `NewOrder` reply marked accepted or rejected.
 
- Updated upstream
-
 ```mermaid
 
 flowchart LR

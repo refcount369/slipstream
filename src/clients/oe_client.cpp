@@ -143,19 +143,20 @@ std::expected<OeStats, std::string> run_oe_client(const ClientConfig& cfg,
     } else if (sending && clock::now() >= next_beat) {
       // a heartbeat promises that nothing earlier will follow it on this
       // connection, so it is never stamped later than the next trade
-      const codec::Heartbeat beat{.ts_ns = std::min(pacer.feed_time(clock::now()), next)};
+      const codec::Heartbeat beat{.ts_ns = std::min(pacer.feed_time(clock::now()), next_ts)};
       if (auto sent = net::send_message(*stream, beat); !sent) {
         if (sent.error().kind == net::NetErrorKind::Reset) {
           stats.closed_by_server = true;
           break;
         }
+        return std::unexpected{std::format("send: {}", net::describe(sent.error()))};
+      
       }
-      return std::unexpected{std::format("send: {}", net::describe(sent.error()))};
+      ++stats.heartbeats_sent;
+      next_beat = clock::now() + cfg.heartbeat_interval;
     }
-    ++stats.heartbeats_sent;
-    next_beat = clock::now() + cfg.heartbeat_interval;
   }
   return stats;
-}
 
-}  // namespace slipstream::clients
+}
+}

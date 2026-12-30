@@ -20,6 +20,7 @@ namespace slipstream::clients {
 
 struct OeStats {
   std::uint64_t trades_sent = 0;
+  std::uint64_t heartbeats_sent = 0;
   std::uint64_t accepted = 0;
   std::uint64_t rejected = 0;
   std::uint64_t heartbeats = 0;

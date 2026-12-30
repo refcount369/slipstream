@@ -59,6 +59,7 @@ private:
     explicit Connection(net::TcpStream s) noexcept : stream(std::move(s)) {}
     net::TcpStream stream;
     codec::FrameParser parser;
+    std::uint64_t last_ts_ns = 0;  // timestamps on one stream may not go backwards
     net::OutBuffer<kOutBufferBytes> out;
     bool want_write = false;   // registered for EPOLLOUT
     bool peer_closed = false;  // the client sent FIN

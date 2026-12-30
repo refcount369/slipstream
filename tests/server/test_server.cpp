@@ -196,8 +196,8 @@ TEST(Server, BadPriceQuoteStaysOutOfTheWindow) {
 TEST(Server, BackwardsTimestampOnOneStreamEndsTheSession) {
   Harness h{base_config()};
   auto md = h.connect_md();
-  send(md, quote("SYNTH1", 2 * k Sec, 10, 100, 10, 101));
-  send(md, quote("SYNTH1", 1 * k Sec, 10, 100, 10, 101));
+  send(md, quote("SYNTH1", 2 * kSec, 10, 100, 10, 101));
+  send(md, quote("SYNTH1", 1 * kSec, 10, 100, 10, 101));
 
   const auto& r = h.finish();
   EXPECT_EQ(r.reason, EndReason::ProtocolViolation);
