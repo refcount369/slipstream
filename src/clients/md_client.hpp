@@ -15,6 +15,7 @@ namespace slipstream::clients {
 
 struct MdStats {
   std::uint64_t quotes_sent = 0;
+  std::uint64_t heartbeats_sent = 0;
   bool closed_by_server = false;  // the server hung up before we finished
 };
 

@@ -1,6 +1,8 @@
 #include "clients/md_client.hpp"
 
+#include <algorithm>
 #include <format>
+#include <thread>
 #include <variant>
 
 #include "codec/frame_parser.hpp"
@@ -20,29 +22,56 @@ std::expected<MdStats, std::string> run_md_client(const ClientConfig& cfg,
 
   MdStats stats;
   if (!events.empty()) {
+    using clock = replay::Pacer::clock;
     const replay::Pacer pacer{replay::timestamp_of(events.front()), cfg.speed};
+    const bool beats = cfg.speed != 0 && cfg.heartbeat_interval.count() > 0;
+    auto next_beat = beats ? clock::now() + cfg.heartbeat_interval : clock::time_point::max();
+
+    // sleeps until the row stamped ts_ns is due, sending heartbeats meanwhile
+    // a heartbeat promises that nothing earlier will follow it on this
+    // connection. So it is never stamped later than the row we are waiting for
+    auto wait_until_due = [&](std::uint64_t ts_ns) -> std::expected<void, net::NetError> {
+      const auto due = pacer.due(ts_ns);
+      while (next_beat < due) {
+        std::this_thread::sleep_until(next_beat);
+        const codec::Heartbeat beat{.ts_ns = std::min(pacer.feed_time(clock::now()), ts_ns)};
+        if (auto sent = net::send_message(*stream, beat); !sent) {
+          return sent;
+        }
+        ++stats.heartbeats_sent;
+        next_beat = clock::now() + cfg.heartbeat_interval;
+      }
+      std::this_thread::sleep_until(due);
+      return {};
+    };
+    auto send_failed = [&](const net::NetError& e) -> std::expected<MdStats, std::string> {
+      if (e.kind == net::NetErrorKind::Reset) {
+        stats.closed_by_server = true;
+        return stats;
+      }
+      return std;:unexpected{std::format("send: {}", net::describe(e))};
+    };
 
     for (const auto& event : events) {
       const auto* quote = std::get_if<codec::Quote>(&event);
       if (quote == nullptr || (cfg.symbol && quote->symbol != *cfg.symbol)) {
         continue;
       }
-      pacer.wait_until_due(quote->ts_ns);
-      if (auto sent = net::send_message(*stream, *quote); !sent) {
-        if (sent.error().kind == net::NetErrorKind::Reset) {
-          stats.closed_by_server = true;
-          return stats;
-        }
-        return std::unexpected{std::format("send: {}", net::describe(sent.error()))};
+      if (auto waited = waited_until_due(quote->ts_ns); !waited) {
+        return send_failed(waited.error());
       }
-      ++stats.quotes_sent;
+      if (auto sent = net::send_message(*stream, *quote); !sent) {
+        return send_failed(sent.error());
+      }
+      ++stats.quotes.sent;
     }
-    // Hang up when the file ends, not when our last quote is sent: the server
+    // hand up when the file ends, not when our last quote is sent: the server
     // ends the session when either client disconnects, so leaving early would
-    // cut off the OE client's remaining trades.
-    pacer.wait_until_due(replay::timestamp_of(events.back()));
+    // cut off the OE client's remaining trades
+    if (auto waited = wait_until_due(replay::timestamp_of(events.back())); !waited) {
+      return send_failed(waited.error());
+    }
   }
-
   // Half-close, then read until the server closes its side. Closing outright
   // could reset the connection while the server still has data in flight.
   if (auto r = stream->shutdown_write(); !r) {

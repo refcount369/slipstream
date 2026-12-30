@@ -13,7 +13,7 @@ auto parse(std::vector<std::string_view> args) { return parse_client_args(args, 
 
 TEST(ClientConfig, ParsesAllOptions) {
   auto cfg = parse({"--csv", "x.csv", "--host", "localhost", "--port", "9000", "--speed", "0",
-                    "--symbol", "SYNTH4", "--drain-ms", "50", "--quiet"});
+                    "--symbol", "SYNTH4", "--drain-ms", "50", "--heartbeat-ms", "25", "--quiet"});
   ASSERT_TRUE(cfg.has_value()) << cfg.error();
   EXPECT_EQ(cfg->csv, "x.csv");
   EXPECT_EQ(cfg->host, "localhost");
@@ -21,6 +21,7 @@ TEST(ClientConfig, ParsesAllOptions) {
   EXPECT_EQ(cfg->speed, 0u);
   EXPECT_EQ(cfg->symbol->view(), "SYNTH4");
   EXPECT_EQ(cfg->drain_timeout.count(), 50);
+  EXPECT_EQ(cfg->heartbeat_interval,count(), 25);
   EXPECT_TRUE(cfg->quiet);
 }
 

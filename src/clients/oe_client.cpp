@@ -1,5 +1,6 @@
 #include "clients/oe_client.hpp"
 
+#include <algorithm>
 #include <format>
 #include <optional>
 #include <print>
@@ -46,6 +47,8 @@ std::expected<OeStats, std::string> run_oe_client(const ClientConfig& cfg,
   std::size_t next = 0;
   bool sending = true;
   clock::time_point drain_deadline{};
+  const bool beats = cfg.speed != 0 && cfg.heartbeat_interval.count() > 0;
+  auto next_beat = beats ? clock::now() + cfg.heartbeat_interval : clock::time_point::max();
 
   auto stop_sending = [&] {
     sending = false;
@@ -92,10 +95,9 @@ std::expected<OeStats, std::string> run_oe_client(const ClientConfig& cfg,
       break;  // the server never closed; give up waiting
     }
 
-    // Sleep until the next trade is due or the server sends something.
-    const auto wake = !sending                ? drain_deadline
-                      : next < trades.size()  ? pacer.due(trades[next].ts_ns)
-                                              : pacer.due(last_ts);
+    // Sleep until the next trade or heartbeat is due, or the server sends something
+    const std::uint64_t next_ts = next < trades.size() ? trades[next].ts_ns : last_ts;
+    const auto wake = sending ? std::min(pacer.due(next_ts), next_beat) : drain_deadline;
     auto readable = net::wait_readable(*stream, wake);
     if (!readable) {
       return std::unexpected{std::format("poll: {}", net::describe(readable.error()))};
@@ -138,7 +140,20 @@ std::expected<OeStats, std::string> run_oe_client(const ClientConfig& cfg,
       }
       ++stats.trades_sent;
       ++next;
+    } else if (sending && clock::now() >= next_beat) {
+      // a heartbeat promises that nothing earlier will follow it on this
+      // connection, so it is never stamped later than the next trade
+      const codec::Heartbeat beat{.ts_ns = std::min(pacer.feed_time(clock::now()), next)};
+      if (auto sent = net::send_message(*stream, beat); !sent) {
+        if (sent.error().kind == net::NetErrorKind::Reset) {
+          stats.closed_by_server = true;
+          break;
+        }
+      }
+      return std::unexpected{std::format("send: {}", net::describe(sent.error()))};
     }
+    ++stats.heartbeats_sent;
+    next_beat = clock::now() + cfg.heartbeat_interval;
   }
   return stats;
 }

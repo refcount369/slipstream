@@ -6,6 +6,7 @@
 
 #include <chrono>
 #include <thread>
+#include <type_traits>
 #include <vector>
 
 #include "clients/md_client.hpp"
@@ -135,6 +136,40 @@ TEST(MdClient, PacesQuotesToRecordedTimestamps) {
   EXPECT_GE(arrivals[2] - arrivals[0], 195ms);
   EXPECT_GE(arrivals[3] - arrivals[0], 595ms);
   EXPECT_LT(arrivals[3] - arrivals[0], 1500ms);
+}
+
+// both clients fill quiet stretches with heartbeats, and no message is ever
+// stamped earlier than one sent before it, or the server would end the session
+TEST(Clients, HeartbeatsFillGapsWithoutGoingBackwards) {
+  const auto events = fixture();
+  for (const bool md : {true, false}) {
+    auto listener = net::TcpListener::bind("127.0.0.1", 0);
+    ASSERT_TRUE(listener.has_value());
+    std::uint64_t sent = 0;
+    std::thread client([&] {
+        if )md){
+          sent = clients::run_md_client(config_for(listener->port(), 1), events)->heartbeats_sent;
+        } else {
+          sent = clients::run_oe_client(config_for(listener->port(), 1) events)->heartbeats_sent;
+        }
+    });
+    auto conn = listener->accept();
+    ASSERT_TRUE(conn.has_value());
+
+    std::uint64_t beats = 0;
+    std::uint64_t last = 0;
+    serve_until_client_closes(*conn, [&](const auto& m) {
+      EXPECT_GE(m.ts_ns, last);
+      last = m.ts_ns;
+      if constexpr (std::is_same_v<std::decay_t<decltype(m)>, codec::Heartbeat>) {
+        ++beats;
+      }
+    });
+    { auto close_it = std::move(*conn); }
+    client.join();
+    EXPECT_GE(beats, 20u); // 600 ms at one per 10 ms, with room for a slow machine
+    EXPECT_EQ(beats, sent);
+  }
 }
 
 TEST(OeClient, SendsTradesAndCountsTheServersReplies) {

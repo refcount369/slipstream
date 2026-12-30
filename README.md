@@ -168,6 +168,7 @@ while it starts), and send their rows at the recorded spacing: a row stamped
 | `--speed N` | Replay N times faster; `0` sends as fast as possible (default 1) |
 | `--symbol SYM` | Send only this symbol (default: every row) |
 | `--drain-ms MS` | After hanging up, how long to wait for the server to close (default 2000) |
+| `--heartbeat-ms MS` | While waiting for the next row, send a heartbeat this often (default 10, `0` = never; none are sent at `--speed 0`) |
 | `--connect-retries N` | Connection attempts while the server starts (default 50) |
 | `--quiet` | Don't print each order |
 
@@ -301,8 +302,10 @@ parsed straight to fixed point (2550 hundredths of a bp, 1500 bps): no floats.
     and crossed (bid > ask) quotes are kept and flagged. M3 acts only on a
     valid book. A side with size but a price of zero or less marks to book 'bad_price'.
     That quote is logged but left out of the VWAP
-12. **Market-data timestamps are trusted to be sorted within one connection.**
-    Across the two connections, order is whatever arrives first (see *Feed clock*).
+12. **Timestamps must not go backwards within one session for M3** One that does ends 
+    the session. Across the two connections, order is still whatever arrives first.
+    Looking ahead to M4 and beyond, I want to look into handling when timestamps do go
+    backwards within one connection without shutting down the connection 100% of the time
 
 ### Open decisions (M3)
 

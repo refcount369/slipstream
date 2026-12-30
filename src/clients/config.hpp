@@ -27,6 +27,7 @@ struct ClientConfig {
   std::optional<codec::Symbol> symbol;      // send only this symbol; default: every row
   bool quiet = false;                       // don't print each order
   std::chrono::milliseconds drain_timeout{2000};  // wait this long for the server to close
+  std::chrono::milliseconds heartbeat_interval{10}; // 0 = none
   net::RetryPolicy retry{};                 // connect retries while the server starts
 };
 
