@@ -389,7 +389,7 @@ void Server::on_quote(const codec::Quote& q, bool late) {
   }
 
   if (m_log) {
-    m_log->quote(log_state(evicted), q, entered);
+    m_log->quote(log_state(evicted, late), q, entered);
   }
 }
 
@@ -410,11 +410,11 @@ void Server::on_trade(const codec::Trade& t, bool late) {
   // M3: decide here and queue a NewOrder (rejecting everything while m_halted)
 
   if (m_log) {
-    m_log->trade(log_state(evicted), t);
+    m_log->trade(log_state(evicted, late), t);
   }
 }
 
-LogState Server::log_state(std::size_t evicted) noexcept {
+LogState Server::log_state(std::size_t evicted, bool late) noexcept {
   return LogState{
       .seq = ++m_seq,
       .recv_ns = m_rx_ns,
@@ -424,6 +424,7 @@ LogState Server::log_state(std::size_t evicted) noexcept {
       .sum_e8 = m_window.sum(),
       .vwap_px = m_window.average_px(),
       .book = m_book.state(),
+      .late = late,
   };
 }
 

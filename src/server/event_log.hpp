@@ -35,6 +35,7 @@ struct LogState {
   core::i128 sum_e8 = 0;
   std::optional<std::int64_t> vwap_px;  // window mean, x10^4
   engine::BookState book = engine::BookState::Empty;
+  bool late = false;          // stamped earlier than something already seen on its stream
 };
 
 class EventLog {

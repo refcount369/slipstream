@@ -8,6 +8,7 @@ logged, line by line in the server's own processing order (arrival order):
   - the feed clock: the largest timestamp seen so far, never moving backwards
   - lazy eviction: entries with ts < now - window are dropped on every event
   - the window's count, its exact sum, and the mean at x10^4 (ties to even)
+  - event.late is set on every event on the log shows to be late
   - the L1 book state
 
 With --csv it also checks that the logged quotes and trades for the symbol are
@@ -83,6 +84,7 @@ def check_log(log_path, window_ms):
     now = 0
     book = "empty"
     book_ts = 0
+    newest = {"md": 0, "oe": 0}     # newest timestamp logged per connection
     errors = []
     lines = 0
 
@@ -91,7 +93,13 @@ def check_log(log_path, window_ms):
             lines += 1
             seq = row["event.seq"]
             ts = int(row["feed.ts_ns"])
-
+            
+            # the server also sees heartbeats and other symbols so it may flag more
+            # events as late than the log can prove. It must never flag fewer
+            conn = row["net.conn"]
+            if ts < newest[conn] and row["event.late"] != "1":
+              errors.append(f"seq {seq}: late event not flagged")
+            newest[conn] = max(newest[conn], ts)
             now = max(now, ts)  # the clock never moves backwards
             evicted = 0
             while entries and entries[0][0] + window_ns < now:  # ts < now - window

@@ -84,7 +84,7 @@ private:
   void end(EndReason reason, std::string detail = {});
   void drain();
   void close_all();
-  [[nodiscard]] LogState log_state(std::size_t evicted) noexcept;  // also assigns the next seq
+  [[nodiscard]] LogState log_state(std::size_t evicted, bool late) noexcept;  // also assigns the next seq
   [[nodiscard]] std::optional<Connection>& conn(Token which) noexcept {
     return which == kMd ? m_md : m_oe;
   }

@@ -353,6 +353,7 @@ TEST(Server, EventLogRecordsEveryProcessedEventExactly) {
     send(md, quote("SYNTH1", 2 * kSec, 250, 220'000, 400, 250'000));
     std::this_thread::sleep_for(50ms);
     send(oe, trade("SYNTH1", 3 * kSec, 10, 200'000));
+    send(oe, trade("SYNTH1", 2 * kSec, 10, 200'000));       // late
     ASSERT_TRUE(oe.shutdown_write().has_value());
     (void)h.finish();
   }
@@ -364,7 +365,7 @@ TEST(Server, EventLogRecordsEveryProcessedEventExactly) {
   }
   std::filesystem::remove(path);
 
-  ASSERT_EQ(lines.size(), 4u);  // header + 2 quotes + 1 trade
+  ASSERT_EQ(lines.size(), 5u);  // header + 2 quotes + 2 trades
   EXPECT_TRUE(lines[0].starts_with("event.seq,event.recv_ns,net.conn,event.type"));
   // seq 2: second SYNTH1 quote; its own VWAP, then count 2 and the exact sum
   EXPECT_NE(lines[2].find(",md,quote,2000000000,2000000000,SYNTH1,220000,250,250000,400,"
@@ -374,6 +375,8 @@ TEST(Server, EventLogRecordsEveryProcessedEventExactly) {
   EXPECT_NE(lines[3].find(",oe,trade,3000000000,3000000000,SYNTH1,,,,,,200000,10,B,1,0,2,"),
             std::string::npos)
       << lines[3];
+  EXPECT_TRUE(lines[3].ends_with(",valid,0")) << lines[3];
+  EXPECT_TRUE(lines[4].ends_with(",valid,1")) << lines[4];
 }
 
 // Regression: both clients stop at the file's last timestamp, so one client's
