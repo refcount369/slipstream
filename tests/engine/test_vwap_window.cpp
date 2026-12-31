@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
 
 #include <deque>
+#include <map>
 #include <random>
 
 #include "engine/vwap_window.hpp"
@@ -69,6 +70,43 @@ TEST(VwapWindow, RunningSumStaysExactUnderChurn) {
 
     i128 expected = 0;
     for (const auto& [ts, val] : reference) {
+      expected += val;
+    }
+    ASSERT_EQ(w.count(), reference.size()) << "step " << i;
+    ASSERT_TRUE(w.sum() == expected) << "step " << i;
+  }
+}
+
+// without sorting, the late entry would hide behind the one stamped 500
+TEST(VwapWindow, LateEntryLeavesOnTime) {
+  Window w{1000};
+  ASSERT_EQ(w.add(500, 10), Window::AddResult::Added);
+  ASSERT_EQ(w.add(300, 1), Window::AddResult::Added);      // 200 ns late
+  EXPECT_EQ(w.sum(), 11);
+  EXPECT_EQ(w.evict(1301), 1u);                           // 300 has expired 500 hasn't
+  EXPECT_EQ(w.sum(), 10);
+}
+
+// late entries of any age, with the ring wrapping: after each eviction
+// only the entires in the window remain
+TEST(VwapWindow, LateEntriesStayExactUnderChurn) {
+  VwapWindow<64> w{100};
+  std::multimap<std::uint64_t, std::int64_t> reference;
+  std::mt19937_64 rng{7};       // mersonne twister pseudo random number
+  std::uint64_t now = 1000;
+
+  for (int i = 0; i < 20'000; ++i) {
+    now += rng() % 10;
+    w.evict(now);
+    reference.erase(reference.begin(), reference.lower_bound(now - 100));
+    const std::uint64_t ts = now - rng() % 100;           // up to 99 ns late
+    const auto v = static_cast<std::int64_t>(rng() % 1'000'000);
+    if (w.add(ts, v) == VwapWindow<64>::AddResult::Added) {
+      reference.emplace(ts, v);
+    }
+
+    i128 expected = 0;
+    for (const auto& [t, val] : reference) {
       expected += val;
     }
     ASSERT_EQ(w.count(), reference.size()) << "step " << i;

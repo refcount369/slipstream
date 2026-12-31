@@ -24,6 +24,7 @@ usage:
 import argparse
 import csv
 import sys
+from bisect import insort
 from collections import deque
 from decimal import Decimal
 from fractions import Fraction
@@ -103,8 +104,8 @@ def check_log(log_path, window_ms):
                 book = book_state(bq, bp, aq, ap)
                 v = quote_vwap_e8(bq, bp, aq, ap)
                 if v is not None:
-                    entries.append((ts, v))
-                    total += v
+                  insort(entries, (ts, v))    # sorted by time, like the server's window
+                  total += v
                 expect["quote.vwap_e8"] = v
 
             expect.update({

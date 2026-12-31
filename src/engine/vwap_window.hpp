@@ -8,6 +8,8 @@
 //   on a timer. Between events nobody reads the VWAP, so nothing needs doing.
 // - The running sum is exact: each entry's stored value is subtracted when it
 //   leaves, so the only rounding is the per-quote one in quote_vwap().
+// - Entries stay sorted by timestamp, even when one arrives late, so the front
+//   is always the oldest and eviction never leaves an expired entry behind
 // - A full window refuses the entry (fails closed). The caller ends the
 //   session: a VWAP missing a quote would be wrong until that quote's time
 //   plus the window had passed, and a wrong benchmark is worse than none.
@@ -52,7 +54,14 @@ public:
     if (m_count == Capacity) [[unlikely]] {
       return AddResult::Full;
     }
-    m_buf[(m_head + m_count) & kMask] = Entry{.ts_ns = ts_ns, .vwap = vwap};
+    // walk back from the newest entry, sliding each one that's newer than
+    // ts_ns up a slot. An on-time quote stops at the first compare
+    std::size_t pos = m_count;
+    while (pos > 0 && at(pos - 1).ts_ns > ts_ns) {
+      at(pos) = at(pos - 1);
+      --pos;
+    }
+    at(pos) = Entry{.ts_ns = ts_ns, .vwap = vwap};
     m_sum += vwap;
     ++m_count;
     return AddResult::Added;
@@ -81,6 +90,9 @@ private:
     std::int64_t vwap = 0;
   };
   static constexpr std::size_t kMask = Capacity - 1;
+
+  // the i-th oldest entry; i == m_count is the first free slot
+  constexpr Entry& at(std::size_t i) noexcept { return m_buf[(m_head + i) & kMask]; }
 
   std::array<Entry, Capacity> m_buf{};
   std::size_t m_head = 0;
