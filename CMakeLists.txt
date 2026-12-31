@@ -178,6 +178,7 @@ if(SLIPSTREAM_BUILD_TESTS)
     tests/engine/test_quote_vwap.cpp
     tests/engine/test_vwap_window.cpp
     tests/engine/test_book_and_clock.cpp
+    tests/engine/test_stream_merge.cpp
     tests/net/test_out_buffer.cpp
   )
   if(SLIPSTREAM_HAS_SERVER)

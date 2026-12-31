@@ -301,6 +301,7 @@ is the only Linux-only folder.
 | `quote_vwap.hpp`, `rounding.hpp` | One quote's VWAP; rounding to nearest, ties to even |
 | `vwap_window.hpp` | Rolling window: sorted ring buffer with an exact running sum |
 | `feed_clock.hpp` | "Now" in feed time, which never moves backwards |
+| `stream_merge.hpp` | Puts quotes and trades into one order by timestamp |
 | **`src/net/`** | |
 | `tcp.*`, `fd.*` | Listener, stream and connect retry; file descriptors that close themselves |
 | `wait.*`, `message_io.hpp` | `poll()` with a deadline; send a message or receive into a parser |
