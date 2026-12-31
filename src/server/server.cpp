@@ -2,6 +2,7 @@
 
 #include <unistd.h>
 
+#include <algorithm>
 #include <cerrno>
 #include <chrono>
 #include <format>
@@ -235,47 +236,37 @@ void Server::read_client(Token which) {
           std::format("{} connection sent a message type it may not send", name_of(which == kMd)));
     };
     
-    // merge of the two streams relies on each one being sorted
-    auto in_order = [this, which, &c](std::uint64_t ts_ns) {
-      if (ts_ns < c->last_ts_ns) {
-        c->peer_closed = true;
-        end(EndReason::ProtocolViolation,
-            std::format("{} timestamps went backwards: {} after {}", name_of(which == kMd), ts_ns,
-                        c->last_ts_ns));
-        return false;
-      }
-      c->last_ts_ns = ts_ns;
-      return true;
+    // Late: stamped earlier than something already seen on this stream. One late
+    // event doesn't end the session, and it never moves the stream's clock back
+
+    auto is_late = [&c](std::uint64_t ts_ns) {
+      const bool late = ts_ns < c->late_ts_ns;
+      c->last_ts_ns = std::max(c->last_ts_ns);
+      return late;
     };
-    auto on_heartbeat = [this, &in_order](const codec::Heartbeat& h) {
-      if (in_order(h.ts_ns)) {
-        ++m_report.heartbeats;
-      }
+    auto on_heartbeat = [this, &is_late](const codec::Heartbeat& h) {
+      (void)is_late(h.ts_ns);       // only moves the stream's clock forward
+      ++m_report.heartbeats;
     };
 
     std::expected<void, codec::DecodeError> handled;
     if (which == kMd) {
       handled = codec::dispatch(*ready, codec::overloaded{
-                                            [this, &in_order](const codec::Quote& q) {
-                                              if (in_order(q.ts_ns)) {
-                                                on_quote(q);
-                                              }
+                                            [this, &is_late](const codec::Quote& q) {
+                                              on_quote(q, is_late(q.ts_ns));
                                             },
                                             on_heartbeat,
                                             wrong_type,
                                         });
     } else {
       handled = codec::dispatch(*ready, codec::overloaded{
-                                            [this, &in_order](const codec::Trade& t) {
-                                              if (in_order(t.ts_ns)) {
-                                                on_trade(t);
-                                              }
+                                            [this, &is_late](const codec::Trade& t) {
+                                              on_trade(t, is_late(t.ts_ns));
                                             },
                                             on_heartbeat,
                                             wrong_type,
                                         });
     }
-                                          
 
     if (!handled) {
       c->peer_closed = true;
@@ -362,12 +353,16 @@ void Server::handle_command(std::string_view cmd) {
 
 // ---- market data and trades -------------------------------------------------
 
-void Server::on_quote(const codec::Quote& q) {
+void Server::on_quote(const codec::Quote& q, bool late) {
   if (q.symbol != m_cfg.symbol) {
     ++m_report.quotes_other;  // counted, then gone with this stack frame
     return;
   }
   ++m_report.quotes;
+
+  if (late) {
+    ++m_report.quotes_late;
+  }
 
   const std::uint64_t now = m_clock.observe(q.ts_ns);
   const std::size_t evicted = m_window.evict(now);
@@ -375,7 +370,9 @@ void Server::on_quote(const codec::Quote& q) {
 
   std::optional<std::int64_t> entered;
   const auto vwap = engine::quote_vwap(q);
-  if (vwap) {
+  if (vwap && m_window.expired(q.ts_ns, now)) {
+    ++m_report.quotes_expired;        //it would have already been evicted
+  } else if {
     if (m_window.add(q.ts_ns, *vwap) == decltype(m_window)::AddResult::Full) {
       end(EndReason::WindowOverflow,
           std::format("{} entries within {} ms at feed time {} ns", kWindowCapacity,
@@ -396,12 +393,15 @@ void Server::on_quote(const codec::Quote& q) {
   }
 }
 
-void Server::on_trade(const codec::Trade& t) {
+void Server::on_trade(const codec::Trade& t, bool late) {
   if (t.symbol != m_cfg.symbol) {
     ++m_report.trades_other;
     return;
   }
   ++m_report.trades;
+  if (late) {
+    ++m_report.trades_late;
+  }
 
   // A trade advances "now" too: after a quiet stretch with no quotes, it must
   // not be judged against quotes older than one window.

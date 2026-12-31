@@ -193,15 +193,50 @@ TEST(Server, BadPriceQuoteStaysOutOfTheWindow) {
     EXPECT_EQ(r.window_count, 0u);
 }
 
-TEST(Server, BackwardsTimestampOnOneStreamEndsTheSession) {
+// late but still inside the window: it counts and the session carries on
+TEST(Server, LateQuoteInsideTheWindowCounts) {
   Harness h{base_config()};
   auto md = h.connect_md();
-  send(md, quote("SYNTH1", 2 * kSec, 10, 100, 10, 101));
-  send(md, quote("SYNTH1", 1 * kSec, 10, 100, 10, 101));
+  send(md, quote("SYNTH1", 2 * kSec, 10, 200, 10, 200));
+  send(md, quote("SYNTH1", 1 * kSec, 10, 100, 10, 100));
+  ASSERT_TRUE(md.shutdown_write().has_value());
 
   const auto& r = h.finish();
-  EXPECT_EQ(r.reason, EndReason::ProtocolViolation);
-  EXPECT_EQ(r.quotes, 1u);
+  EXPECT_EQ(r.reason, EndReason::MdDisconnected);
+  EXPECT_EQ(r.quotes_late, 1u);
+  EXPECT_EQ(r.quotes_expired, 0u);
+  EXPECT_EQ(r.vwap_px, 150);
+}
+
+// counted here means counted and logged but not included in the vwap calc
+// unless of course it falls within "late but still in window" range
+TEST(Server, QuoteOlderThanTheWindowIsDroppedAndCounted) {
+  auto cfg = base_config();
+  cfg.vwap_window_ms = 1000;
+  Harness h{cfg};
+  auto md = h.connect_md();
+  send(md, quote("SYNTH1", 5 * kSec, 10, 200, 10, 200));
+  send(md, quote("SYNTH1", 1 * kSec, 10, 100, 10, 100));
+  ASSERT_TRUE(md.shutdown_write().has_value());
+
+  const auto& r = h.finish();
+  EXPECT_EQ(r.reason, EndReason::MdDisconnected);
+  EXPECT_EQ(r.quotes_expired, 1u);
+  EXPECT_EQ(r.window_count, 1u);
+  EXPECT_EQ(r.vwap_px, 200);
+}
+
+TEST(Server, LateTradeIsCountedAndTheSessionContinues) {
+  Harness h{base_config()};
+  auto oe = h.connect_oe();
+  send(oe, trade("SYNTH1", 2 * kSec, 10, 100));
+  send(oe, trade("SYNTH1", 1 * kSec, 10, 100));
+  ASSERT_TRUE(oe.shutdown_write().has_value());
+
+  const auto& r = h.finish();
+  EXPECT_EQ(r.reason, EndReason::OeDisconnected);
+  EXPECT_EQ(r.trades, 2u);
+  EXPECT_EQ(r.trades_late, 1u);
 }
 
 // A trade after a quiet stretch evicts quotes older than one window.

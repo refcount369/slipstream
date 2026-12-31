@@ -60,6 +60,9 @@ struct SessionReport {
   std::uint64_t quotes_bad_price = 0;  // price logged but no vwap entry
   std::uint64_t trades = 0;
   std::uint64_t trades_other = 0;
+  std::uint64_t quotes_late = 0;       // stamped before an earlier message on the same stream
+  std::uint64_t quotes_expired = 0;    // already older than the window: no VWAP entry
+  std::uint64_t trades_late = 0;
   std::uint64_t heartbeats = 0;
   std::uint64_t clock_regressions = 0; // events stamped earlier than the feed clock
   std::size_t window_count = 0;        // entries in the window at the end

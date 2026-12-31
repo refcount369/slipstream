@@ -23,6 +23,8 @@ void print_report(const SessionReport& r, std::FILE* out) {
   std::println(out, "quotes              {}   (other symbols dropped: {}, empty: {}, bad_price: {})",
                r.quotes, r.quotes_other, r.quotes_empty, r.quotes_bad_price);
   std::println(out, "trades              {}   (other symbols dropped: {})", r.trades, r.trades_other);
+  std::println(out, "late events         {} quotes, {} trades   (quotes too old for the window: {})",
+               r.quotes_late, r.trades_late, r.quotes_expired);
   std::println(out, "heartbeats          {}", r.heartbeats);
   std::println(out, "clock regressions   {}", r.clock_regressions);
   std::println(out, "vwap window         {} ms, {} of {} slots in use", r.window_ms, r.window_count,

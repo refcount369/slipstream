@@ -177,8 +177,8 @@ back into frames, and `dispatch()` decodes each one and passes it to its handler
   flushed when epoll reports the socket writable. A client that stops reading
   fills it and is dropped, instead of freezing the loop on a blocking `send()`.
 - **Each connection carries only its own message types:** quotes (and
-  heartbeats) on MD, trades (and heartbeats) on OE. Anything else, a malformed
-  frame or a backwards timestamp ends the session: fail closed.
+  heartbeats) on MD, trades (and heartbeats) on OE. Anything else, or a malformed
+  frame, ends the session: fail closed.
 - **Operator console:** `HALT` and `OPEN` are forwarded to the OE client as
   `SessionControl` (the decisions they gate arrive in M3); `CLOSE` sends
   `SessionControl` CLOSE and ends the session.
@@ -341,8 +341,10 @@ is the only Linux-only folder.
     and crossed (bid > ask) quotes are kept and flagged. M3 acts only on a
     valid book. A side with size but a price of zero or less marks the book
     `bad_price`. That quote is logged but left out of the VWAP.
-12. **Timestamps must not go backwards within one connection.** Today that ends
-    the session. M3 will handle the late event and keep running.
+12. **A late event doesn't end the session** Late means stamped earlier than
+    something already received on the same connection. A late quote counts if it
+    is still inside the window and is otherwise dropped; it never replaces a
+    newer book. The report counts late quotes, late trades and dropped quotes.
 
 ### Known issues
 
@@ -360,8 +362,7 @@ is the only Linux-only folder.
 ### Decided for M3, not built yet
 
 - **Event order:** merge the two streams by timestamp, quotes first on ties.
-- **Late events:** a late quote counts if it is still inside the window;
-  otherwise it is dropped and counted. A late trade is judged and flagged.
+- **Late trades:** Judged like any other, and flagged as late
 - **Participation:** counts all trades since the session started.
 - **Warm-up:** starts at the symbol's first quote and lasts one window.
 
@@ -415,10 +416,9 @@ libFuzzer or clang-tidy. Point the build at it in a local, untracked
   that check the running sum against a fresh recomputation every step.
 - **Server:** the test plays both clients over loopback. It covers a worked
   VWAP example over the wire, symbol filtering, empty quotes, eviction triggered by
-  a trade, the clock never moving backwards, a backwards timestamp ending the
-  session, bad prices, wrong message types and malformed
-  frames ending the session, window overflow, clients connecting in either
-  order, HALT/CLOSE from the console, the exact event log contents, and a
+  a trade, the clock never moving backwards, late events, bad prices, wrong message
+  types and malformed frames ending the session, window overflow, clients connecting
+  in either order, HALT/CLOSE from the console, the exact event log contents, and a
   regression test for messages in flight when the other client leaves.
 - **Reference checker:** `tools/check_vwap.py` recomputes every logged value
   with exact fractions, sharing no code with the engine, and checks the logged

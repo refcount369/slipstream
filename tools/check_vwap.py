@@ -82,6 +82,7 @@ def check_log(log_path, window_ms):
     total = 0
     now = 0
     book = "empty"
+    book_ts = 0
     errors = []
     lines = 0
 
@@ -101,12 +102,15 @@ def check_log(log_path, window_ms):
             if row["event.type"] == "quote":
                 bq, bp = int(row["quote.bid_qty"]), int(row["quote.bid_px"])
                 aq, ap = int(row["quote.ask_qty"]), int(row["quote.ask_px"])
-                book = book_state(bq, bp, aq, ap)
+                if ts >= book_ts:             # an older quote never replaces a newer book
+                  book, book_ts = book_state(bq, bp, aq, ap), ts
                 v = quote_vwap_e8(bq, bp, aq, ap)
-                if v is not None:
+                if ts + window_ns < now:      # already older than the window: not added
+                  v = None
+            if v is not None:
                   insort(entries, (ts, v))    # sorted by time, like the server's window
                   total += v
-                expect["quote.vwap_e8"] = v
+                  expect["quote.vwap_e8"] = v
 
             expect.update({
                 "window.count": len(entries),
