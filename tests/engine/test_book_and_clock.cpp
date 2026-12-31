@@ -44,6 +44,22 @@ TEST(L1Book, ZeroOrNegativePriceOnASideWithSizeIsBad) {
     EXPECT_EQ(book.state(), BookState::OneSided);
 }
 
+TEST(L1Book, OlderQuoteDoesNotReplaceANewerOne) {
+  engine::L1Book book;
+  auto newer = quote(10, 100, 10, 101);
+  newer.ts_ns = 200;
+  auto older = quote(10, 90, 10, 91);
+  older.ts_ns = 100;
+
+  book.update(newer);
+  book.update(older);
+  EXPECT_EQ(book.top()->bid_px, 100);
+  
+  older.ts_ns = 200;
+  book.update(older);
+  EXPECT_EQ(book.top()->bid_px, 90);
+}
+
 TEST(FeedClock, NeverMovesBackwardsAndCountsRegressions) {
   engine::FeedClock clock;
   EXPECT_EQ(clock.observe(100), 100u);

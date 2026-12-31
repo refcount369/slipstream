@@ -30,6 +30,8 @@ TEST(VwapWindow, SpecExampleAverage) {
 TEST(VwapWindow, EvictionBoundaryIsStrict) {
   Window w{1000};
   ASSERT_EQ(w.add(0, 10), Window::AddResult::Added);
+  EXPECT_FALSE(w.expired(0, 1000));
+  EXPECT_TRUE(w.expired(0, 1001));
   EXPECT_EQ(w.evict(1000), 0u);
   EXPECT_EQ(w.count(), 1u);
   EXPECT_EQ(w.evict(1001), 1u);

@@ -2,9 +2,9 @@
 // Top of book (L1) for one symbol: the best bid and best ask.
 //
 // Each quote is a full snapshot of both sides (the CSV gives the current best
-// bid and offer on every row), so an update simply replaces the book. The
-// previous quote is gone the moment the next one arrives; the event log keeps
-// the history.
+// bid and offer on every row), so an update simply replaces the book, unless
+// the quote is older than the one already there. The previous quote is gone 
+// the moment the next one arrives; the event log keeps the history
 //
 // Every quote is stored, including unusual ones, and the state says whether
 // the book can be trusted. Decisions (M3) act only on a Valid book.
@@ -47,6 +47,9 @@ enum class BookState : std::uint8_t {
 class L1Book {
 public:
   constexpr void update(const codec::Quote& q) noexcept {
+    if (m_top && q.ts_ns < m_top->ts_ns) {
+      return;       // late: the book already shows something newer
+    }
     m_top = q;
     m_state = classify(q);
   }

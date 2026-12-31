@@ -1,10 +1,13 @@
 # slipstream
 
-A single-instrument execution engine in C++23. It consumes a binary market-data
-feed of quotes over TCP, keeps an L1 book and a rolling VWAP benchmark, and
-decides whether each of the firm's historical trades should have been taken,
-under a price band, a maximum order size and a participation cap. Every trade
-gets a `NewOrder` reply marked accepted or rejected.
+A single-instrument execution engine in C++23. It replays a firm's historical
+trades against the market's quotes to answer one question about each trade:
+should it have been taken, given the prices at that moment?
+
+**Works today:** the server receives both streams over TCP, keeps the best bid
+and offer and a rolling VWAP, and logs every event for an independent checker.
+**In progress (M3):** accepting or rejecting each trade by price band, maximum
+size and participation cap.
 
 ```mermaid
 
@@ -149,6 +152,8 @@ while it starts), and send their rows at the recorded spacing: a row stamped
   then half-closes (`shutdown(SHUT_WR)`) and keeps reading until the server
   closes. Since the server ends the session when either client leaves, a
   client that hung up after its own last row would cut off the other one.
+- **Heartbeats:** while waiting for its next row, each client sends one every
+  10 ms, promising that nothing earlier will follow.
 - **Networking details:**
   - `TCP_NODELAY` on every stream, so small frames aren't held back by Nagle's algorithm.
   - `EINTR` retried internally.
@@ -193,8 +198,8 @@ flowchart LR
   flushed when epoll reports the socket writable. A client that stops reading
   fills it and is dropped, instead of freezing the loop on a blocking `send()`.
 - **Each connection carries only its own message types:** quotes (and
-  heartbeats) on MD, trades (and heartbeats) on OE. Anything else, or a
-  malformed frame, ends the session: fail closed.
+  heartbeats) on MD, trades (and heartbeats) on OE. Anything else, a malformed
+  frame or a backwards timestamp ends the session: fail closed.
 - **Operator console:** `HALT` and `OPEN` are forwarded to the OE client as
   `SessionControl` (the decisions they gate arrive in M3); `CLOSE` sends
   `SessionControl` CLOSE and ends the session.
@@ -204,9 +209,9 @@ flowchart LR
 - **Each quote's VWAP:** (bid size × bid price + ask size × ask price) /
   (bid size + ask size), kept at ×10⁸, four more digits than the ×10⁴ wire
   prices. A one-sided quote reduces to that side's price; a quote with both
-  sides empty has no VWAP and is skipped.
-- **The benchmark is the equal-weight mean of those per-quote values** over the
-  window, as in the spec's worked example ($22.22).
+  sides empty, or with a price of zero or less, has no VWAP and is skipped.
+- **The benchmark is the equal-weight mean of those per-quote values** over
+  the window, as in the spec's worked example ($22.22).
 - **One rounding, ties to even.** Each per-quote VWAP is rounded once, to
   nearest with ties to even, so thousands of rounded values summed in the
   window don't drift. The running sum is exact: an entry subtracts exactly the
@@ -215,6 +220,9 @@ flowchart LR
 - **Fixed ring buffer, 4096 entries,** a power of two so the index wraps with
   a bitmask. No allocation ever. The busiest 30-second window in the spec data
   holds 32 quotes, so this is 128× headroom.
+- **Sorted by timestamp:** a late quote is inserted in time order, walking back
+  from the newest entry, so it is evicted on time. An on-time quote costs one
+  extra compare.
 - **Lazy eviction:** on every event, entries with `ts < now − window` are
   dropped (an entry exactly one window old stays). No timer, no spinning:
   between events nobody reads the VWAP. Trades run eviction too, so a trade
@@ -225,13 +233,13 @@ flowchart LR
 
 ### Feed clock and arrival order
 
-Events are processed in **arrival order**, never held back to wait for the
-other connection: waiting is lost time. "Now" is the largest timestamp seen on
-either connection and **never moves backwards**. An event stamped earlier than
-now (a trade overtaken by a quote from the other client) is still processed and
-counted as a *clock regression* in the report. Because the order depends on
-arrival, the event log records the exact sequence processed, which is what the
-checker replays.
+Events are processed in **arrival order** today. M3 replaces this with a merge
+by timestamp, because a correct reference price is worth a short wait. "Now" is 
+the largest timestamp seen oneither connection and **never moves backwards**. An
+event stamped earlier than now (a trade overtaken by a quote from the other client)
+is still processed and counted as a *clock regression* in the report. Because the 
+order depends on arrival, the event log records the exact sequence processed, which
+is what the checker replays.
 
 ### Session end
 
@@ -295,17 +303,22 @@ parsed straight to fixed point (2550 hundredths of a bp, 1500 bps): no floats.
    It is the equal-weight mean of per-quote VWAPs, matching the spec's worked
    example. See *Known issues* for what that weighting measures.
 10. **Each quote is a full snapshot** of the best bid and offer, so it replaces
-    the book. A size of 0 on one side means that side is empty.
+    the book unless it is older than the quote already there. A size of 0 on
+    one side means that side is empty.
 11. **Unusual books are stored, not rejected:** one-sided, locked (bid = ask)
     and crossed (bid > ask) quotes are kept and flagged. M3 acts only on a
     valid book. A side with size but a price of zero or less marks to book 'bad_price'.
     That quote is logged but left out of the VWAP
-12. **Timestamps must not go backwards within one session for M3** One that does ends 
-    the session. Across the two connections, order is still whatever arrives first.
-    Looking ahead to M4 and beyond, I want to look into handling when timestamps do go
-    backwards within one connection without shutting down the connection 100% of the time
+12. **Timestamps must not go backwards within one connection.** Today that ends
+    the session. M3 will handle the late event and keep running.
 
-### Open decisions (M3)
+### Decided for M3, not built yet
+
+- **Event order:** merge the two streams by timestamp, quotes first on ties.
+- **Late events:** a late quote counts if it is still inside the window;
+  otherwise it is dropped and counted. A late trade is judged and flagged.
+- **Participation:** counts all trades since the session started.
+- **Warm-up:** starts at the symbol's first quote and lasts one window.
 
 | Question | Options |
 |---|---|
@@ -317,10 +330,9 @@ parsed straight to fixed point (2550 hundredths of a bp, 1500 bps): no floats.
 - **Equal-weight VWAP measures update frequency, not volume or time.** A quote
   that rests unchanged for 25 s counts once; twenty updates in one second count
   twenty times. It's kept because it is what the spec's example computes.
-- **Results depend on arrival order across the two connections.** Two runs can
-  differ slightly when a quote and a trade from different clients arrive in a
-  different order; the report's *clock regressions* count shows how often it
-  happened, and the event log records the actual order.
+- **Results depend on arrival order across the two connections.** If one client
+  starts late, trades are judged against the wrong quotes. The report's *clock
+  regressions* count shows how often it happened. The timestamp merge (M3) fixes this.
 - **Logging happens on the hot path** (formatted into a stack buffer, written
   through a 1 MiB stdio buffer). Its cost is measured in M4; moving it to a
   separate thread is in `docs/performance-backlog.md`.
@@ -353,7 +365,7 @@ libFuzzer or clang-tidy. Point the build at it in a local, untracked
     "CLANG_TIDY_EXE": "/opt/homebrew/opt/llvm/bin/clang-tidy" } } ] }
 ```
 
-**Ubuntu 24.04:** `sudo apt install libc++-21-dev libc++abi-21-dev libunwind-21-dev libclang-rt-21-dev clang-tidy-21`
+**Ubuntu 24.04:** `sudo apt install cmake clang libc++-18-dev libc++abi-18-dev libunwind-18-dev libclang-rt-18-dev clang-tidy`
 
 ## Testing
 
@@ -370,12 +382,14 @@ libFuzzer or clang-tidy. Point the build at it in a local, untracked
 - **CSV:** exact price conversion (`0.3` is `3000`, never `2999`), both
   timestamp formats, every malformed-row case.
 - **Engine:** rounding ties, the spec's worked example quote by quote, the
-  eviction boundary, a full window refusing entries, and a 20,000-step churn
-  test that checks the running sum against a fresh recomputation every step.
+  eviction boundary, a full window refusing entries, late quotes leaving on
+  time, an older quote not replacing the book, and two 20,000-step churn tests
+  that check the running sum against a fresh recomputation every step.
 - **Server:** the test plays both clients over loopback. It covers the spec
   example over the wire, symbol filtering, empty quotes, eviction triggered by
-  a trade, the clock never moving backwards, wrong message types and malformed
-  frames ending the session, window overflow, clients connecting in either
+  a trade, the clock never moving backwards, a backwards timestamp ending the
+  session, bad prices, wrong message types and malformedframes ending the
+  session, window overflow, clients connecting in either
   order, HALT/CLOSE from the console, the exact event log contents, and a
   regression test for messages in flight when the other client leaves.
 - **Reference checker:** `tools/check_vwap.py` recomputes every logged value
@@ -407,6 +421,6 @@ committed seeds and is only read.
 |---|---|---|
 | M1 | Codec, frame parser, CSV replay clients (MD and OE) | Done |
 | M2 | Server, L1 book, rolling VWAP (O(1) amortized ring buffer) | Done |
-| M3 | Warm-up, band and price checks, max quantity, participation cap, session control | |
-| M4 | UDP multicast market data with sequence numbers, latency measurement (see `docs/performance-backlog.md`) | |
+| M3 | Timestamp merge, warm-up, price band, max quantity, participation cap | In progress |
+| M4 | Latency measurement, logging thread, UDP multicast with sequence numbers (see `docs/performance-backlog.md`) | |
 

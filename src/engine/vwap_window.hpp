@@ -35,12 +35,16 @@ public:
 
   explicit constexpr VwapWindow(std::uint64_t window_ns) noexcept : m_window_ns(window_ns) {}
 
-  // Drops entries older than the window: ts < now - window (written as
-  // ts + window < now so it can't underflow). An entry exactly one window old
-  // stays. Returns how many were dropped.
+  // older than the window: ts < now - window (written as ts + window < now so
+  // it can't underflow). An entry exactly one window old is still inside
+  [[nodiscard]] constexpr bool expired(std::uint64_t ts_ns, std::uint64_t now) const noexcept {
+    return ts_ns + m_window_ns < now;
+  }
+
+  // drop every expired entry. returns how many were dropped
   constexpr std::size_t evict(std::uint64_t now) noexcept {
     std::size_t dropped = 0;
-    while (m_count > 0 && m_buf[m_head].ts_ns + m_window_ns < now) {
+    while (m_count > 0 && expired(m_buf[m_head].ts_ns, now)) {
       m_sum -= m_buf[m_head].vwap;
       m_head = (m_head + 1) & kMask;
       --m_count;
