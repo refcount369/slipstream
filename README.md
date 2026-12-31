@@ -56,6 +56,14 @@ flowchart LR
 Requires Linux (the server uses `epoll`) and Clang with libc++; see
 [Building](#building). The clients and most tests also build on macOS.
 
+## Dependencies
+
+These dependencies are provided with Ubuntu 26.04.1 in mind
+```
+sudo apt install git make cmake g++ clang clang-tidy libc++-dev libc++abi-dev libclang-rt-dev python3
+```
+
+Release build for a smaller compiled binary
 ```
 cmake --preset release && cmake --build --preset release
 ```

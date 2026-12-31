@@ -240,8 +240,8 @@ void Server::read_client(Token which) {
     // event doesn't end the session, and it never moves the stream's clock back
 
     auto is_late = [&c](std::uint64_t ts_ns) {
-      const bool late = ts_ns < c->late_ts_ns;
-      c->last_ts_ns = std::max(c->last_ts_ns);
+      const bool late = ts_ns < c->last_ts_ns;
+      c->last_ts_ns = std::max(c->last_ts_ns, ts_ns);
       return late;
     };
     auto on_heartbeat = [this, &is_late](const codec::Heartbeat& h) {
@@ -372,7 +372,7 @@ void Server::on_quote(const codec::Quote& q, bool late) {
   const auto vwap = engine::quote_vwap(q);
   if (vwap && m_window.expired(q.ts_ns, now)) {
     ++m_report.quotes_expired;        //it would have already been evicted
-  } else if {
+  } else if (vwap) {
     if (m_window.add(q.ts_ns, *vwap) == decltype(m_window)::AddResult::Full) {
       end(EndReason::WindowOverflow,
           std::format("{} entries within {} ms at feed time {} ns", kWindowCapacity,

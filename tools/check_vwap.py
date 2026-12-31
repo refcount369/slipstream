@@ -107,10 +107,11 @@ def check_log(log_path, window_ms):
                 v = quote_vwap_e8(bq, bp, aq, ap)
                 if ts + window_ns < now:      # already older than the window: not added
                   v = None
-            if v is not None:
+
+                if v is not None:
                   insort(entries, (ts, v))    # sorted by time, like the server's window
                   total += v
-                  expect["quote.vwap_e8"] = v
+                expect["quote.vwap_e8"] = v
 
             expect.update({
                 "window.count": len(entries),
