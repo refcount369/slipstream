@@ -47,8 +47,8 @@ std::vector<std::byte> bytes(std::initializer_list<int> v) {
 }  // namespace
 
 // Round trip alone can't catch a wrong offset (encode and decode would agree on
-// the mistake), so pin one message to hand-written spec bytes.
-TEST(Wire, QuoteMatchesSpecLayoutByteForByte) {
+// the mistake), so pin one message to hand-written bytes.
+TEST(Wire, QuoteMatchesWireLayoutByteForByte) {
   const Quote q{.symbol = sym("SYNTH4"),
                 .ts_ns = 0x0102030405060708,
                 .bid_qty = 7,

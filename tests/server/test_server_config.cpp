@@ -15,7 +15,7 @@ std::vector<std::string_view> required() {
 auto parse(std::vector<std::string_view> args) { return parse_server_args(args); }
 }  // namespace
 
-TEST(ServerConfig, ParsesTheSpecExampleIntoFixedPoint) {
+TEST(ServerConfig, ParsesFlagsIntoFixedPoint) {
   auto args = required();
   for (std::string_view extra : {"--md-host", "127.0.0.1", "--md-port", "14200", "--oe-host",
                                  "127.0.0.1", "--oe-port", "14300", "--transport", "tcp"}) {

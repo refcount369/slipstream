@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Writes one valid frame per message type into fuzz/corpus/ as fuzzer seeds.
 
-Encoded here with struct, independently of the C++ codec, straight from the
-spec's field tables. Byte 0 of each seed is the fuzz target's chunk-size byte.
+Encoded here with struct, independently of the C++ codec, from the wire
+layout. Byte 0 of each seed is the fuzz target's chunk-size byte.
 
 Usage: python3 fuzz/make_seeds.py
 """

@@ -200,7 +200,7 @@ if(SLIPSTREAM_BUILD_TESTS)
   include(GoogleTest)
   gtest_discover_tests(slipstream_tests)
 
-  # the independent Python reference checker's own test (the spec's $22.22 example)
+  # the independent Python reference checker's own test (the $22.22 worked example)
   find_package(Python3 COMPONENTS Interpreter)
   if(Python3_FOUND)
     add_test(NAME reference_checker_self_test

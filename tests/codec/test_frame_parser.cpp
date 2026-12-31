@@ -56,7 +56,7 @@ std::vector<std::byte> with_header_byte(std::size_t index, std::byte value) {
 
 }  // namespace
 
-// The spec's required test: frames split across recv() boundaries.
+// Frames split across recv() boundaries.
 // Split the two-frame stream at every possible point.
 TEST(FrameParser, ReassemblesAcrossEverySplitPoint) {
   const auto stream = two_frames();

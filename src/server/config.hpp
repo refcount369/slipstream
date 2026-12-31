@@ -1,6 +1,6 @@
 #pragma once
 
-// slipstream command line (spec section 2.1). Every fractional flag is parsed
+// slipstream command line. Every fractional flag is parsed
 // straight to fixed point: no floats, so 0.15 is exactly 1500 bps.
 
 #include <chrono>

@@ -17,8 +17,8 @@ codec::Quote quote(std::uint32_t bid_qty, std::int64_t bid_px, std::uint32_t ask
 }
 }  // namespace
 
-// The spec's worked example, quote by quote, at x10^8.
-TEST(QuoteVwap, MatchesTheSpecExample) {
+// A worked example, quote by quote, at x10^8.
+TEST(QuoteVwap, MatchesTheWorkedExample) {
   // buy 200 @ $20, sell 300 @ $21 -> 20.6 exactly
   EXPECT_EQ(*quote_vwap(quote(200, 200'000, 300, 210'000)), 2'060'000'000);
   // buy 250 @ $22, sell 400 @ $25 -> 23.846153846... -> rounded at the 8th decimal

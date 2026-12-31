@@ -141,8 +141,8 @@ std::vector<codec::SessionControl> read_until_closed(net::TcpStream& s) {
 
 }  // namespace
 
-// The spec's worked example, sent over the wire: $22.22.
-TEST(Server, ComputesTheSpecExampleVwap) {
+// The worked example, sent over the wire: $22.22.
+TEST(Server, ComputesTheExampleVwap) {
   Harness h{base_config()};
   auto md = h.connect_md();
   send(md, quote("SYNTH1", 1 * kSec, 200, 200'000, 300, 210'000));

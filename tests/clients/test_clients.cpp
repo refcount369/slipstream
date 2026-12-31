@@ -112,7 +112,7 @@ TEST(MdClient, SymbolFilterSendsOnlyThatSymbol) {
   EXPECT_EQ(synth4, 3);
 }
 
-// The spec's main pitfall: rows must go out at their recorded spacing, not
+// The easy mistake here: rows must go out at their recorded spacing, not
 // all at once. The fixture's quotes are at 0, 100, 200 and 600 ms.
 TEST(MdClient, PacesQuotesToRecordedTimestamps) {
   const auto events = fixture();

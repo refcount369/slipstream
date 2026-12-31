@@ -1,6 +1,6 @@
 #pragma once
 
-// Reads the spec's quotes-and-trades CSV into codec messages.
+// Reads the quotes-and-trades CSV into codec messages.
 //
 // Row format (header: Timestamp,Type,Symbol,BidPrice,BidQty,AskPrice,AskQty,Price,Qty,Aggressor):
 //   09:30:00.003,Q,SYNTH3,87.37,55,87.49,50,,,

@@ -69,7 +69,7 @@ std::expected<OeStats, std::string> run_oe_client(const ClientConfig& cfg,
       },
       [&](const codec::Heartbeat& h) {
         ++stats.heartbeats;
-        std::println("{}", describe(h));  // spec: the OE client prints heartbeats
+        std::println("{}", describe(h));
       },
       [&](const codec::SessionControl& s) {
         ++stats.session_controls;

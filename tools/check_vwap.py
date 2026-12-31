@@ -170,16 +170,16 @@ def check_against_csv(log_path, csv_path):
 
 
 def self_test():
-    # the spec's worked example: two quotes, $22.22
+    # the worked example: two quotes, $22.22
     q1 = quote_vwap_e8(200, 20 * PX_SCALE, 300, 21 * PX_SCALE)
     q2 = quote_vwap_e8(250, 22 * PX_SCALE, 400, 25 * PX_SCALE)
     assert q1 == 2_060_000_000, q1
     assert q2 == 2_384_615_385, q2
-    assert mean_px(q1 + q2, 2) == 222_231  # $22.2231, shown in the spec as $22.22
+    assert mean_px(q1 + q2, 2) == 222_231  # $22.2231, about $22.22
     assert quote_vwap_e8(0, 100, 0, 101) is None
     assert quote_vwap_e8(0, 100, 50, 101) == 101 * 10_000  # one-sided: that side's price
     assert [round_half_even(Fraction(n, 2)) for n in (1, 3, 5, -1, -3)] == [0, 2, 2, 0, -2]
-    print("self-test passed: spec example = $22.2231")
+    print("self-test passed: worked example = $22.2231")
 
 
 def main():

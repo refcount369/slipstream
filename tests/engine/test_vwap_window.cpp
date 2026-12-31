@@ -17,12 +17,12 @@ TEST(VwapWindow, EmptyHasNoAverage) {
   EXPECT_FALSE(w.average_px().has_value());
 }
 
-// The spec's example end to end: two quotes, equal-weight mean, $22.22.
-TEST(VwapWindow, SpecExampleAverage) {
+// The worked example end to end: two quotes, equal-weight mean, $22.22.
+TEST(VwapWindow, WorkedExampleAverage) {
   Window w{300'000'000'000};  // 5 minutes
   ASSERT_EQ(w.add(1, 2'060'000'000), Window::AddResult::Added);
   ASSERT_EQ(w.add(2, 2'384'615'385), Window::AddResult::Added);
-  EXPECT_EQ(*w.average_px(), 222231);  // $22.2231, which the spec shows as $22.22
+  EXPECT_EQ(*w.average_px(), 222231);  // $22.2231, about $22.22
 }
 
 // ts < now - window: an entry exactly one window old stays; one nanosecond

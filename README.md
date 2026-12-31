@@ -91,8 +91,8 @@ python3 tools/check_vwap.py --log events.csv --window-ms 30000 --csv data/QandT.
 
 ### Server options
 
-The flags match the spec (`--md-host/--md-port`, `--oe-host/--oe-port`,
-`--transport tcp`). `--band-bps 25.5` and `--participation-cap 0.15` are
+Listener addresses are set with `--md-host/--md-port` and `--oe-host/--oe-port`;
+`--transport` accepts only `tcp` today. `--band-bps 25.5` and `--participation-cap 0.15` are
 parsed straight to fixed point (2550 hundredths of a bp, 1500 bps): no floats.
 
 ### Client options
@@ -143,7 +143,7 @@ back into frames, and `dispatch()` decodes each one and passes it to its handler
 - **One field list per message.** Body size, encode and decode are generated
   from `kFields`, so there is no separate offset table to drift out of sync
   with the struct. A `static_assert` per message checks the derived size
-  against the spec.
+  against the expected wire size.
 - **`memcpy` at byte offsets, not packed structs.** Casting a receive buffer to
   a struct pointer is strict-aliasing UB, and packed fields are misaligned.
   A fixed-size `memcpy` compiles to a single load or store.
@@ -194,14 +194,14 @@ judged against is the rolling VWAP:
   prices. A one-sided quote reduces to that side's price; a quote with both
   sides empty, or with a price of zero or less, has no VWAP and is skipped.
 - **The benchmark is the equal-weight mean of those per-quote values** over the
-  window, as in the spec's worked example ($22.22).
+  window. The tests work through an example by hand ($22.22).
 - **One rounding, ties to even.** Each per-quote VWAP is rounded once, to
   nearest with ties to even, so thousands of rounded values summed in the
   window don't drift. The running sum is exact: an entry subtracts exactly the
   value it added. Decisions (M3) compare against sum / count by
   cross-multiplying, so the mean is only divided for display and the log.
 - **Fixed ring buffer, 4096 entries,** a power of two so the index wraps with
-  a bitmask. No allocation ever. The busiest 30-second window in the spec data
+  a bitmask. No allocation ever. The busiest 30-second window in the sample feed
   holds 32 quotes, so this is 128× headroom.
 - **Sorted by timestamp:** a late quote is inserted in time order, walking back
   from the newest entry, so it is evicted on time. An on-time quote costs one
@@ -281,7 +281,7 @@ is the only Linux-only folder.
 | `config.*`, `display.*` | Command-line options; console output |
 | **`src/codec/`** | |
 | `messages.hpp` | Message structs; each lists its fields once, in wire order, in `kFields` |
-| `wire.hpp` | Frame header and body sizes, derived from `kFields` and checked against the spec |
+| `wire.hpp` | Frame header and body sizes, derived from `kFields` and checked at compile time |
 | `codec.hpp` | `encode()`, `decode<M>()` and `dispatch()`, generated from `kFields` |
 | `frame_parser.*` | Rebuilds frames from a TCP byte stream in a fixed buffer |
 | `byte_io.hpp` | Little-endian load and store with `memcpy` |
@@ -305,16 +305,15 @@ is the only Linux-only folder.
 | `event_log.*`, `report.*` | CSV log of every event; end-of-session report |
 | `config.*` | Command-line options |
 | **`fuzz/`, `tools/`** | |
-| `fuzz_frame_parser.cpp`, `make_seeds.py` | Fuzz target; seed generator written from the spec |
+| `fuzz_frame_parser.cpp`, `make_seeds.py` | Fuzz target; seed generator independent of the C++ codec |
 | `check_vwap.py` | Recomputes every logged value, sharing no code with the engine |
 
 ## Assumptions and limits
 
 ### Assumptions
 
-1. **Wire sizes come from the field tables.** The spec's headings give Trade as
-   49 bytes and NewOrder as 42, but their own field tables sum to 41 and 50.
-   Both sides encode the fields, so the field tables win.
+1. **A message body is exactly the sum of its field widths,** with no padding:
+   a Trade is 41 bytes and a NewOrder is 50.
 2. **Symbols** are 1–12 printable ASCII characters (`!` to `~`, no spaces),
    NUL-padded. Anything else is rejected as a corrupt frame.
 3. **The host is little-endian**, like the wire (x86-64, Apple ARM). Enforced
@@ -332,9 +331,9 @@ is the only Linux-only folder.
    started at different moments are skewed by the gap between their starts.
 8. **Prices have at most 4 decimal places.** A fifth digit is rejected, not
    rounded, since the fixed-point scale can't represent it.
-9. **The VWAP is built from quotes only** (spec §1: there are no market trades).
-   It is the equal-weight mean of per-quote VWAPs, matching the spec's worked
-   example. See *Known issues* for what that weighting measures.
+9. **The VWAP is built from quotes only** because the feed has no market trades:
+   the trades in it are the firm's own. It is the equal-weight mean of
+   per-quote VWAPs. See *Known issues* for what that weighting measures.
 10. **Each quote is a full snapshot** of the best bid and offer, so it replaces
     the book unless it is older than the quote already there. A size of 0 on
     one side means that side is empty.
@@ -349,7 +348,7 @@ is the only Linux-only folder.
 
 - **Equal-weight VWAP measures update frequency, not volume or time.** A quote
   that rests unchanged for 25 s counts once; twenty updates in one second count
-  twenty times. It's kept because it is what the spec's example computes.
+  twenty times. It's the benchmark this project uses, so it's a known limit.
 - **Results depend on arrival order across the two connections.** If one client
   starts late, trades are judged against the wrong quotes. The report's *clock
   regressions* count shows how often it happened. The timestamp merge (M3)
@@ -398,7 +397,7 @@ libFuzzer or clang-tidy. Point the build at it in a local, untracked
 
 ## Testing
 
-- **Byte-exact layout:** a Quote is compared against hand-written spec bytes.
+- **Byte-exact layout:** a Quote is compared against hand-written bytes.
   A round-trip test alone can't catch a wrong offset, because encode and
   decode would agree on the mistake.
 - **Split frames:** a two-frame stream is split at every byte position, and
@@ -410,12 +409,12 @@ libFuzzer or clang-tidy. Point the build at it in a local, untracked
   connect retry while a server starts, refused and unresolvable hosts.
 - **CSV:** exact price conversion (`0.3` is `3000`, never `2999`), both
   timestamp formats, every malformed-row case.
-- **Engine:** rounding ties, the spec's worked example quote by quote, the
+- **Engine:** rounding ties, a worked VWAP example quote by quote, the
   eviction boundary, a full window refusing entries, late quotes leaving on
   time, an older quote not replacing the book, and two 20,000-step churn tests
   that check the running sum against a fresh recomputation every step.
-- **Server:** the test plays both clients over loopback. It covers the spec
-  example over the wire, symbol filtering, empty quotes, eviction triggered by
+- **Server:** the test plays both clients over loopback. It covers a worked
+  VWAP example over the wire, symbol filtering, empty quotes, eviction triggered by
   a trade, the clock never moving backwards, a backwards timestamp ending the
   session, bad prices, wrong message types and malformed
   frames ending the session, window overflow, clients connecting in either
@@ -423,8 +422,8 @@ libFuzzer or clang-tidy. Point the build at it in a local, untracked
   regression test for messages in flight when the other client leaves.
 - **Reference checker:** `tools/check_vwap.py` recomputes every logged value
   with exact fractions, sharing no code with the engine, and checks the logged
-  inputs against the CSV. The full spec file, replayed through the real
-  binaries for all five symbols (10,000 events, a 5 s window, thousands of
+  inputs against the CSV. The full 10,000-event feed, replayed through the real
+  binaries for all five symbols (a 5 s window, thousands of
   evictions), matched on every line. Tampering a single window sum by 10⁻⁸ of
   a dollar, or dropping one event, makes it fail.
 - **Clients end to end:** the test plays the server over loopback. It checks
@@ -434,7 +433,7 @@ libFuzzer or clang-tidy. Point the build at it in a local, untracked
   connected until the file ends.
 - **Fuzzing:** random input in random-sized chunks. Every message that decodes
   must re-encode to identical bytes. Seeds come from an independent Python
-  encoder written from the spec:
+  encoder:
 
 ```
 python3 fuzz/make_seeds.py

@@ -49,9 +49,8 @@ inline constexpr std::size_t kBodySize =
 template <WireMessage M>
 inline constexpr std::size_t kFrameSize = header::kSize + kBodySize<M>;
 
-// Checked against the spec's field tables. The spec's headings say Trade is 49
-// bytes and NewOrder 42, but their own field tables sum to 41 and 50; the field
-// tables are what both sides encode, so they win. (README Assumption: wire sizes.)
+// The sizes every client and server must agree on. Changing a field list by
+// accident fails the build here. (README Assumption: wire sizes.)
 static_assert(kBodySize<Quote> == 44);
 static_assert(kBodySize<Trade> == 41);
 static_assert(kBodySize<Heartbeat> == 8);

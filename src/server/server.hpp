@@ -33,7 +33,7 @@ namespace slipstream::server {
 
 class Server {
 public:
-  // 128x the busiest 30 s window in the spec data (32 quotes); see README.
+  // 128x the busiest 30 s window in the sample feed (32 quotes); see README.
   static constexpr std::size_t kWindowCapacity = 4096;
   static constexpr std::size_t kOutBufferBytes = std::size_t{64} * 1024;
 

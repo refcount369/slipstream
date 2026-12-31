@@ -11,7 +11,7 @@ TEST(Pacer, DueTimeIsOffsetFromFirstRow) {
   const auto start = Pacer::clock::time_point{} + 1h;
   const Pacer p{1'000'000'000, 1, start};
   EXPECT_EQ(p.due(1'000'000'000), start);
-  EXPECT_EQ(p.due(1'300'000'000), start + 300ms);  // the spec's 300 ms example
+  EXPECT_EQ(p.due(1'300'000'000), start + 300ms);
 }
 
 TEST(Pacer, SpeedDividesTheGaps) {
