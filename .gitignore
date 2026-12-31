@@ -14,3 +14,4 @@ lib/
 include/
 pyvenv.cfg
 tmp*
+bak-README.md

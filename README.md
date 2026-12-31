@@ -6,11 +6,11 @@ should it have been taken, given the prices at that moment?
 
 **Works today:** the server receives both streams over TCP, keeps the best bid
 and offer and a rolling VWAP, and logs every event for an independent checker.
+
 **In progress (M3):** accepting or rejecting each trade by price band, maximum
-size and participation cap.
+size and participation cap. Dashed lines below are not built yet.
 
 ```mermaid
-
 flowchart LR
     CSV[("CSV file<br/>quotes + trades")]
     MD["Market-data client"]
@@ -49,14 +49,12 @@ flowchart LR
 
     classDef planned stroke-dasharray: 5 5
     class DEC planned
-
-
 ```
 
-## Quick Start
+## Quick start
 
 Requires Linux (the server uses `epoll`) and Clang with libc++; see
-[Build](#build). The clients and most tests also build on macOS.
+[Building](#building). The clients and most tests also build on macOS.
 
 ```
 cmake --preset release && cmake --build --preset release
@@ -76,38 +74,71 @@ In a second terminal, replay the sample file:
 ./build/release/slipstream_oe_client --csv tests/data/small.csv
 ```
 
-The server's report should show 3 quotes, 2 trades and a final VWAP of 34.1994
+The server's report should show 3 quotes, 2 trades and a final VWAP of 34.1994.
 
-## Codec
+## Running it
 
-```mermaid
-flowchart LR
-    R["recv()"] -- bytes --> FP[FrameParser]
-    FP -- "Frame: type + body span" --> D["dispatch()"]
-    D -- "decode by type" --> H["handler(msg)"]
+Start the server with an event log, replay the full file, then check the log.
+The full feed isn't committed, so put your copy at `data/QandT.csv`:
+
+```
+./build/release/slipstream --symbol SYNTH1 --max-quantity 500 --participation-cap 0.15 \
+    --vwap-window-ms 30000 --band-bps 25.5 --event-log events.csv
+./build/release/slipstream_md_client --csv data/QandT.csv &
+./build/release/slipstream_oe_client --csv data/QandT.csv
+python3 tools/check_vwap.py --log events.csv --window-ms 30000 --csv data/QandT.csv
 ```
 
-| File | Role |
-|---|---|
-| `src/codec/messages.hpp` | Message structs and enums. Each struct lists its fields once, in wire order, in `kFields` |
-| `src/codec/wire.hpp` | Frame header layout, body sizes derived from `kFields`, checked against the spec |
-| `src/codec/codec.hpp` | `encode()`, `decode<M>()`, `dispatch()`, all generated from `kFields` |
-| `src/codec/frame_parser.*` | Reassembles frames from a TCP byte stream; fixed buffer, no allocation |
-| `src/codec/byte_io.hpp` | Little-endian load/store at a byte offset via `memcpy` |
-| `src/codec/symbol.hpp` | `char[12]` instrument symbol with validation |
-| `src/codec/error.hpp` | One-byte error enums for `std::expected` |
-| `src/net/tcp.*` | Blocking TCP: `TcpListener`, `TcpStream`, connect retry, half-close |
-| `src/net/wait.*`, `message_io.hpp` | `poll()` with a deadline; send a message / receive into a parser |
-| `src/replay/csv.*` | CSV rows to `Quote` / `Trade`, prices converted exactly to fixed point |
-| `src/replay/pacer.hpp` | When each row is due, relative to the file's first row |
-| `src/clients/` | MD and OE client logic, config parsing, console output |
-| `src/core/` | Exact decimal-to-fixed-point parsing; 128-bit helpers |
-| `src/engine/` | L1 book, per-quote VWAP, rolling window, feed clock, rounding: pure logic, no I/O |
-| `src/server/` | epoll loop, connections, operator console, event log, session report (Linux) |
-| `apps/` | The three executables: argument parsing and a call into the libraries |
-| `tools/check_vwap.py` | Independent reference checker for the server's event log |
+### Server options
 
-### Design decisions
+The flags match the spec (`--md-host/--md-port`, `--oe-host/--oe-port`,
+`--transport tcp`). `--band-bps 25.5` and `--participation-cap 0.15` are
+parsed straight to fixed point (2550 hundredths of a bp, 1500 bps): no floats.
+
+### Client options
+
+| Option | Meaning |
+|---|---|
+| `--host`, `--port` | Server address (default `127.0.0.1`, 14200 for MD, 14300 for OE) |
+| `--speed N` | Replay N times faster; `0` sends as fast as possible (default 1) |
+| `--symbol SYM` | Send only this symbol (default: every row) |
+| `--drain-ms MS` | After hanging up, how long to wait for the server to close (default 2000) |
+| `--heartbeat-ms MS` | While waiting for the next row, send a heartbeat this often (default 10, `0` = never; none are sent at `--speed 0`) |
+| `--connect-retries N` | Connection attempts while the server starts (default 50) |
+| `--quiet` | Don't print each order |
+
+## How it works
+
+This section follows one event through the system, from the CSV file to the log.
+
+### 1. The clients replay the file
+
+Both clients read the whole CSV at startup, connect to the server (retrying
+while it starts), and send their rows at the recorded spacing: a row stamped
+300 ms after the file's first row goes out 300 ms after the client starts.
+
+- **MD client** sends quotes and doesn't act on anything it receives.
+- **OE client** sends trades and prints every `NewOrder`, `Heartbeat`,
+  `SessionControl` and `ExecReport` the server sends back. One thread runs
+  one `poll()` loop that waits for "server sent something" and "next trade
+  is due" at the same time, so neither blocks the other. A `SessionControl`
+  CLOSE stops it sending.
+- **Teardown:** each client stays connected until the file's last timestamp,
+  then half-closes (`shutdown(SHUT_WR)`) and keeps reading until the server
+  closes. Since the server ends the session when either client leaves, a
+  client that hung up after its own last row would cut off the other one.
+- **Heartbeats:** while waiting for its next row, each client sends one every
+  10 ms, promising that nothing earlier will follow.
+- **Networking details:**
+  - `TCP_NODELAY` on every stream, so small frames aren't held back by Nagle's algorithm.
+  - `EINTR` retried internally.
+  - Writing to a closed peer returns an error instead of raising `SIGPIPE`
+    (`MSG_NOSIGNAL` on Linux, `SO_NOSIGPIPE` on macOS).
+
+### 2. The codec turns bytes into messages
+
+TCP delivers a stream of bytes with no message boundaries. `FrameParser` cuts it
+back into frames, and `dispatch()` decodes each one and passes it to its handler.
 
 - **One field list per message.** Body size, encode and decode are generated
   from `kFields`, so there is no separate offset table to drift out of sync
@@ -136,59 +167,7 @@ flowchart LR
   - Errors are sticky, because a TCP stream can't be resynced after a bad
     header.
 
-## Clients
-
-Both clients read the whole CSV at startup, connect to the server (retrying
-while it starts), and send their rows at the recorded spacing: a row stamped
-300 ms after the file's first row goes out 300 ms after the client starts.
-
-- **MD client** sends quotes and doesn't act on anything it receives.
-- **OE client** sends trades and prints every `NewOrder`, `Heartbeat`,
-  `SessionControl` and `ExecReport` the server sends back. One thread runs
-  one `poll()` loop that waits for "server sent something" and "next trade
-  is due" at the same time, so neither blocks the other. A `SessionControl`
-  CLOSE stops it sending.
-- **Teardown:** each client stays connected until the file's last timestamp,
-  then half-closes (`shutdown(SHUT_WR)`) and keeps reading until the server
-  closes. Since the server ends the session when either client leaves, a
-  client that hung up after its own last row would cut off the other one.
-- **Heartbeats:** while waiting for its next row, each client sends one every
-  10 ms, promising that nothing earlier will follow.
-- **Networking details:**
-  - `TCP_NODELAY` on every stream, so small frames aren't held back by Nagle's algorithm.
-  - `EINTR` retried internally.
-  - Writing to a closed peer returns an error instead of raising `SIGPIPE`
-    (`MSG_NOSIGNAL` on Linux, `SO_NOSIGPIPE` on macOS).
-
-```
-./build/release/slipstream_md_client --csv data/QandT.csv            # port 14200
-./build/release/slipstream_oe_client --csv data/QandT.csv            # port 14300
-```
-
-| Option | Meaning |
-|---|---|
-| `--host`, `--port` | Server address (default `127.0.0.1`, 14200 for MD, 14300 for OE) |
-| `--speed N` | Replay N times faster; `0` sends as fast as possible (default 1) |
-| `--symbol SYM` | Send only this symbol (default: every row) |
-| `--drain-ms MS` | After hanging up, how long to wait for the server to close (default 2000) |
-| `--heartbeat-ms MS` | While waiting for the next row, send a heartbeat this often (default 10, `0` = never; none are sent at `--speed 0`) |
-| `--connect-retries N` | Connection attempts while the server starts (default 50) |
-| `--quiet` | Don't print each order |
-
-## Server
-
-```mermaid
-flowchart LR
-    MD[MD client] -- quotes --> L1[(MD listener)]
-    OE[OE client] -- trades --> L2[(OE listener)]
-    IN[stdin] -- HALT / OPEN / CLOSE --> EP
-    L1 --> EP{{epoll loop: one thread}}
-    L2 --> EP
-    EP -- quote --> CLK[feed clock] --> WIN[VWAP window] --> LOG[(event log)]
-    EP -- quote --> BOOK[L1 book]
-    EP -- trade --> CLK
-    EP -- SessionControl --> OE
-```
+### 3. The server runs the session
 
 - **One thread, level-triggered epoll** over both listening sockets, both
   client connections and the operator console. The thread sleeps in
@@ -204,14 +183,18 @@ flowchart LR
   `SessionControl` (the decisions they gate arrive in M3); `CLOSE` sends
   `SessionControl` CLOSE and ends the session.
 
-### Rolling VWAP
+### 4. Quotes update the book and the VWAP
+
+The book holds the latest best bid and offer. Each quote replaces it, unless the
+quote is older than the one already there. The benchmark each trade will be
+judged against is the rolling VWAP:
 
 - **Each quote's VWAP:** (bid size × bid price + ask size × ask price) /
   (bid size + ask size), kept at ×10⁸, four more digits than the ×10⁴ wire
   prices. A one-sided quote reduces to that side's price; a quote with both
   sides empty, or with a price of zero or less, has no VWAP and is skipped.
-- **The benchmark is the equal-weight mean of those per-quote values** over
-  the window, as in the spec's worked example ($22.22).
+- **The benchmark is the equal-weight mean of those per-quote values** over the
+  window, as in the spec's worked example ($22.22).
 - **One rounding, ties to even.** Each per-quote VWAP is rounded once, to
   nearest with ties to even, so thousands of rounded values summed in the
   window don't drift. The running sum is exact: an entry subtracts exactly the
@@ -231,17 +214,28 @@ flowchart LR
   until that quote would have aged out, and a wrong benchmark is worse than no
   trade, so overflow ends the session with a non-zero exit.
 
-### Feed clock and arrival order
+### 5. The feed clock sets "now"
 
 Events are processed in **arrival order** today. M3 replaces this with a merge
-by timestamp, because a correct reference price is worth a short wait. "Now" is 
-the largest timestamp seen oneither connection and **never moves backwards**. An
-event stamped earlier than now (a trade overtaken by a quote from the other client)
-is still processed and counted as a *clock regression* in the report. Because the 
-order depends on arrival, the event log records the exact sequence processed, which
-is what the checker replays.
+by timestamp, because a correct reference price is worth a short wait.
 
-### Session end
+"Now" is the largest timestamp seen on
+either connection and **never moves backwards**. An event stamped earlier than
+now (a trade overtaken by a quote from the other client) is still processed and
+counted as a *clock regression* in the report. Because the order depends on
+arrival, the event log records the exact sequence processed, which is what the
+checker replays.
+
+### 6. Every event is logged
+
+`--event-log FILE` writes one CSV line per processed event, in processing
+order. Every number is the exact integer the engine used (prices ×10⁴,
+VWAPs ×10⁸, the window sum), so each line can be recomputed and checked.
+Column names follow OpenTelemetry's dotted attribute style
+(`event.seq`, `window.count`, `vwap.px`, …) so the log could map onto an OTel
+exporter later. Lines are formatted into a stack buffer, with no allocation.
+
+### 7. The session ends cleanly
 
 - **Clean end** (a client disconnects, or operator CLOSE): no new clients or
   commands, but the remaining client's messages are **still processed** until
@@ -254,30 +248,69 @@ is what the checker replays.
   server reads until the client closes, so no one sees a reset. Then the
   report prints; the exit status is 0 for a clean end, 1 otherwise.
 
-### Event log
-
-`--event-log FILE` writes one CSV line per processed event, in processing
-order. Every number is the exact integer the engine used (prices ×10⁴,
-VWAPs ×10⁸, the window sum), so each line can be recomputed and checked.
-Column names follow OpenTelemetry's dotted attribute style
-(`event.seq`, `window.count`, `vwap.px`, …) so the log could map onto an OTel
-exporter later. Lines are formatted into a stack buffer, with no allocation.
-
-### Running it
+## Code map
 
 ```
-./build/release/slipstream --symbol SYNTH1 --max-quantity 500 --participation-cap 0.15 \
-    --vwap-window-ms 30000 --band-bps 25.5 --event-log events.csv
-./build/release/slipstream_md_client --csv data/QandT.csv &
-./build/release/slipstream_oe_client --csv data/QandT.csv
-python3 tools/check_vwap.py --log events.csv --window-ms 30000 --csv data/QandT.csv
+slipstream/
+├── apps/            the three programs
+├── src/
+│   ├── clients/     market-data and order-entry clients
+│   ├── codec/       bytes to messages and back
+│   ├── core/        exact decimals and 128-bit integers
+│   ├── engine/      book, VWAP and feed clock
+│   ├── net/         TCP sockets and buffers
+│   ├── replay/      CSV loading and pacing
+│   └── server/      epoll loop, sessions, event log
+├── tests/           GoogleTest suites, one folder per src/ folder
+│   └── data/        small sample feed
+├── fuzz/            libFuzzer target for the frame parser
+│   └── corpus/      seed inputs
+└── tools/           independent VWAP checker
 ```
 
-The flags match the spec (`--md-host/--md-port`, `--oe-host/--oe-port`,
-`--transport tcp`). `--band-bps 25.5` and `--participation-cap 0.15` are
-parsed straight to fixed point (2550 hundredths of a bp, 1500 bps): no floats.
+`src/engine/` does no I/O, so it can be tested without sockets. `src/server/`
+is the only Linux-only folder.
 
-## Assumptions
+| File | Role |
+|---|---|
+| **`apps/`** | |
+| `slipstream.cpp`, `md_client.cpp`, `oe_client.cpp` | Read the arguments and call the libraries |
+| **`src/clients/`** | |
+| `md_client.*` | Sends quotes and heartbeats |
+| `oe_client.*` | Sends trades and heartbeats, reads the server's replies |
+| `config.*`, `display.*` | Command-line options; console output |
+| **`src/codec/`** | |
+| `messages.hpp` | Message structs; each lists its fields once, in wire order, in `kFields` |
+| `wire.hpp` | Frame header and body sizes, derived from `kFields` and checked against the spec |
+| `codec.hpp` | `encode()`, `decode<M>()` and `dispatch()`, generated from `kFields` |
+| `frame_parser.*` | Rebuilds frames from a TCP byte stream in a fixed buffer |
+| `byte_io.hpp` | Little-endian load and store with `memcpy` |
+| `symbol.hpp`, `error.hpp` | 12-character symbol with validation; one-byte error enums |
+| **`src/core/`** | |
+| `decimal.*`, `int128.hpp` | Exact decimal text to fixed point; 128-bit helpers |
+| **`src/engine/`** | |
+| `l1_book.hpp` | Latest best bid and offer, and whether it can be trusted |
+| `quote_vwap.hpp`, `rounding.hpp` | One quote's VWAP; rounding to nearest, ties to even |
+| `vwap_window.hpp` | Rolling window: sorted ring buffer with an exact running sum |
+| `feed_clock.hpp` | "Now" in feed time, which never moves backwards |
+| **`src/net/`** | |
+| `tcp.*`, `fd.*` | Listener, stream and connect retry; file descriptors that close themselves |
+| `wait.*`, `message_io.hpp` | `poll()` with a deadline; send a message or receive into a parser |
+| `out_buffer.hpp` | Fixed-size outgoing buffer for a non-blocking socket |
+| `net_error.hpp` | Socket errors as values |
+| **`src/replay/`** | |
+| `csv.*`, `pacer.hpp` | CSV rows to quotes and trades; when each row is due |
+| **`src/server/`** | |
+| `server.*`, `event_loop.*` | Connections, session states and operator commands; `epoll` wrapper |
+| `event_log.*`, `report.*` | CSV log of every event; end-of-session report |
+| `config.*` | Command-line options |
+| **`fuzz/`, `tools/`** | |
+| `fuzz_frame_parser.cpp`, `make_seeds.py` | Fuzz target; seed generator written from the spec |
+| `check_vwap.py` | Recomputes every logged value, sharing no code with the engine |
+
+## Assumptions and limits
+
+### Assumptions
 
 1. **Wire sizes come from the field tables.** The spec's headings give Trade as
    49 bytes and NewOrder as 42, but their own field tables sum to 41 and 50.
@@ -307,10 +340,23 @@ parsed straight to fixed point (2550 hundredths of a bp, 1500 bps): no floats.
     one side means that side is empty.
 11. **Unusual books are stored, not rejected:** one-sided, locked (bid = ask)
     and crossed (bid > ask) quotes are kept and flagged. M3 acts only on a
-    valid book. A side with size but a price of zero or less marks to book 'bad_price'.
-    That quote is logged but left out of the VWAP
+    valid book. A side with size but a price of zero or less marks the book
+    `bad_price`. That quote is logged but left out of the VWAP.
 12. **Timestamps must not go backwards within one connection.** Today that ends
     the session. M3 will handle the late event and keep running.
+
+### Known issues
+
+- **Equal-weight VWAP measures update frequency, not volume or time.** A quote
+  that rests unchanged for 25 s counts once; twenty updates in one second count
+  twenty times. It's kept because it is what the spec's example computes.
+- **Results depend on arrival order across the two connections.** If one client
+  starts late, trades are judged against the wrong quotes. The report's *clock
+  regressions* count shows how often it happened. The timestamp merge (M3)
+  fixes this.
+- **Logging happens on the hot path** (formatted into a stack buffer, written
+  through a 1 MiB stdio buffer). Its cost is measured in M4; moving it to a
+  separate thread is in `docs/performance-backlog.md`.
 
 ### Decided for M3, not built yet
 
@@ -320,24 +366,7 @@ parsed straight to fixed point (2550 hundredths of a bp, 1500 bps): no floats.
 - **Participation:** counts all trades since the session started.
 - **Warm-up:** starts at the symbol's first quote and lasts one window.
 
-| Question | Options |
-|---|---|
-| Participation | Rolling window (decided; the spec's flag table says cumulative, so this needs its justification written down). Still open: what counts as market volume when there are no market trades |
-| Warm-up start | First message on the feed vs. first trade |
-
-### Known issues
-
-- **Equal-weight VWAP measures update frequency, not volume or time.** A quote
-  that rests unchanged for 25 s counts once; twenty updates in one second count
-  twenty times. It's kept because it is what the spec's example computes.
-- **Results depend on arrival order across the two connections.** If one client
-  starts late, trades are judged against the wrong quotes. The report's *clock
-  regressions* count shows how often it happened. The timestamp merge (M3) fixes this.
-- **Logging happens on the hot path** (formatted into a stack buffer, written
-  through a 1 MiB stdio buffer). Its cost is measured in M4; moving it to a
-  separate thread is in `docs/performance-backlog.md`.
-
-## Build
+## Building
 
 Requires CMake 3.25+ and Clang/LLVM (libFuzzer and clang-tidy are LLVM-only).
 The presets build against libc++.
@@ -388,8 +417,8 @@ libFuzzer or clang-tidy. Point the build at it in a local, untracked
 - **Server:** the test plays both clients over loopback. It covers the spec
   example over the wire, symbol filtering, empty quotes, eviction triggered by
   a trade, the clock never moving backwards, a backwards timestamp ending the
-  session, bad prices, wrong message types and malformedframes ending the
-  session, window overflow, clients connecting in either
+  session, bad prices, wrong message types and malformed
+  frames ending the session, window overflow, clients connecting in either
   order, HALT/CLOSE from the console, the exact event log contents, and a
   regression test for messages in flight when the other client leaves.
 - **Reference checker:** `tools/check_vwap.py` recomputes every logged value
@@ -401,7 +430,8 @@ libFuzzer or clang-tidy. Point the build at it in a local, untracked
 - **Clients end to end:** the test plays the server over loopback. It checks
   quotes arrive in order with the right fields, rows arrive no earlier than
   their recorded spacing, NewOrder replies are counted, SessionControl CLOSE
-  stops sending, and the OE client stays connected until the file ends.
+  stops sending, heartbeats fill quiet stretches, and the OE client stays
+  connected until the file ends.
 - **Fuzzing:** random input in random-sized chunks. Every message that decodes
   must re-encode to identical bytes. Seeds come from an independent Python
   encoder written from the spec:
@@ -423,4 +453,3 @@ committed seeds and is only read.
 | M2 | Server, L1 book, rolling VWAP (O(1) amortized ring buffer) | Done |
 | M3 | Timestamp merge, warm-up, price band, max quantity, participation cap | In progress |
 | M4 | Latency measurement, logging thread, UDP multicast with sequence numbers (see `docs/performance-backlog.md`) | |
-
