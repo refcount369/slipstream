@@ -6,9 +6,10 @@ namespace slipstream::server {
 
 namespace {
 
-std::uint32_t interest(bool want_write) noexcept {
-  // EPOLLRDHUP: also wake when the peer half-closes
-  return EPOLLIN | EPOLLRDHUP | (want_write ? EPOLLOUT : 0U);
+std::uint32_t interest(bool want_write, bool want_read = true) noexcept {
+  // EPOLLRDHUP: also wake when the peer half-closes. It is paused along with
+  // EPOLLIN, or a paused client that hangs up would wake the loop non-stop.
+  return (want_read ? EPOLLIN | EPOLLRDHUP : 0U) | (want_write ? EPOLLOUT : 0U);
 }
 
 net::NetError last_error() noexcept { return {net::NetErrorKind::Other, errno}; }
@@ -35,9 +36,9 @@ std::expected<void, net::NetError> EventLoop::add(int fd, std::uint64_t token,
 }
 
 std::expected<void, net::NetError> EventLoop::modify(int fd, std::uint64_t token,
-                                                     bool want_write) noexcept {
+                                                     bool want_write, bool want_read) noexcept {
   epoll_event ev{};
-  ev.events = interest(want_write);
+  ev.events = interest(want_write, want_read);
   ev.data.u64 = token;
   if (::epoll_ctl(m_epfd.get(), EPOLL_CTL_MOD, fd, &ev) != 0) {
     return std::unexpected{last_error()};

@@ -2,7 +2,6 @@
 
 #include <unistd.h>
 
-#include <algorithm>
 #include <cerrno>
 #include <chrono>
 #include <format>
@@ -190,8 +189,8 @@ void Server::accept_client(Token listener_token) {
 
 void Server::read_client(Token which) {
   auto& c = conn(which);
-  if (!c) {
-    return;
+  if (!c || !c->want_read) {
+    return;  // paused: epoll still reports errors and full hang-ups
   }
 
   // one recv() per wake-up: level-triggered epoll reports the socket again if
@@ -205,8 +204,18 @@ void Server::read_client(Token which) {
     case net::NetErrorKind::WouldBlock:
       return;
     case net::NetErrorKind::PeerClosed:
+      // Reading only happens with an empty slot and no whole frame waiting, so
+      // everything this client sent has already been released.
       c->peer_closed = true;
-      end(which == kMd ? EndReason::MdDisconnected : EndReason::OeDisconnected);
+      if (which == kMd) {
+        m_merge.quotes_done();
+      } else {
+        m_merge.trades_done();
+      }
+      release_ready();
+      if (m_md && m_md->peer_closed && m_oe && m_oe->peer_closed) {
+        end(EndReason::ClientsFinished);
+      }
       return;
     default:
       c->peer_closed = true;  // unusable either way
@@ -214,8 +223,21 @@ void Server::read_client(Token which) {
       return;
     }
   }
+  release_ready();
+}
 
-  while (m_state != State::Stopping && !c->peer_closed) {
+// Parses buffered frames until this stream's slot is full or the bytes run out.
+// Heartbeats and other symbols are never held: they only show how far the
+// stream has got.
+void Server::fill_slot(Token which) {
+  auto& c = conn(which);
+  if (!c) {
+    return;
+  }
+  auto full = [this, which] {
+    return which == kMd ? m_merge.holds_quote() : m_merge.holds_trade();
+  };
+  while (m_state != State::Stopping && !full()) {
     auto frame = c->parser.next();
     if (!frame) {
       c->peer_closed = true;  // a broken stream can't be read further
@@ -235,44 +257,86 @@ void Server::read_client(Token which) {
       end(EndReason::ProtocolViolation,
           std::format("{} connection sent a message type it may not send", name_of(which == kMd)));
     };
-    
-    // Late: stamped earlier than something already seen on this stream. One late
-    // event doesn't end the session, and it never moves the stream's clock back
-
-    auto is_late = [&c](std::uint64_t ts_ns) {
-      const bool late = ts_ns < c->last_ts_ns;
-      c->last_ts_ns = std::max(c->last_ts_ns, ts_ns);
-      return late;
-    };
-    auto on_heartbeat = [this, &is_late](const codec::Heartbeat& h) {
-      (void)is_late(h.ts_ns);       // only moves the stream's clock forward
-      ++m_report.heartbeats;
-    };
 
     std::expected<void, codec::DecodeError> handled;
     if (which == kMd) {
       handled = codec::dispatch(*ready, codec::overloaded{
-                                            [this, &is_late](const codec::Quote& q) {
-                                              on_quote(q, is_late(q.ts_ns));
+                                            [this](const codec::Quote& q) {
+                                              if (q.symbol == m_cfg.symbol) {
+                                                m_merge.hold(q);
+                                              } else {
+                                                ++m_report.quotes_other;
+                                                m_merge.quotes_reached(q.ts_ns);
+                                              }
                                             },
-                                            on_heartbeat,
+                                            [this](const codec::Heartbeat& h) {
+                                              ++m_report.heartbeats;
+                                              m_merge.quotes_reached(h.ts_ns);
+                                            },
                                             wrong_type,
                                         });
     } else {
       handled = codec::dispatch(*ready, codec::overloaded{
-                                            [this, &is_late](const codec::Trade& t) {
-                                              on_trade(t, is_late(t.ts_ns));
+                                            [this](const codec::Trade& t) {
+                                              if (t.symbol == m_cfg.symbol) {
+                                                m_merge.hold(t);
+                                              } else {
+                                                ++m_report.trades_other;
+                                                m_merge.trades_reached(t.ts_ns);
+                                              }
                                             },
-                                            on_heartbeat,
+                                            [this](const codec::Heartbeat& h) {
+                                              ++m_report.heartbeats;
+                                              m_merge.trades_reached(h.ts_ns);
+                                            },
                                             wrong_type,
                                         });
     }
-
     if (!handled) {
       c->peer_closed = true;
       end(EndReason::ProtocolViolation,
           std::format("{} connection: {}", name_of(which == kMd), codec::to_string(handled.error())));
       return;
+    }
+  }
+}
+
+// Processes every event that is safe to release, refilling the slots from
+// already received bytes, then pauses or resumes each socket to match.
+void Server::release_ready() {
+  using Next = engine::StreamMerge::Next;
+  while (m_state != State::Stopping) {
+    fill_slot(kMd);
+    fill_slot(kOe);
+    const Next next = m_merge.next();
+    if (m_state == State::Stopping || next == Next::Wait) {
+      break;
+    }
+    if (next == Next::Quote) {
+      const auto held = m_merge.take_quote();
+      on_quote(held.event, held.late);
+    } else {
+      const auto held = m_merge.take_trade();
+      on_trade(held.event, held.late);
+    }
+  }
+  update_reading(kMd);
+  update_reading(kOe);
+}
+
+// A full slot means stop reading: the client's data waits in the kernel's
+// buffers, and TCP slows the sender down when those fill up.
+void Server::update_reading(Token which) {
+  auto& c = conn(which);
+  if (!c) {
+    return;
+  }
+  const bool full = which == kMd ? m_merge.holds_quote() : m_merge.holds_trade();
+  const bool want = !full && !c->peer_closed;
+  if (want != c->want_read) {
+    c->want_read = want;
+    if (!m_loop.modify(c->stream.native_handle(), which, c->want_write, want)) {
+      end(EndReason::NetworkError, "could not update epoll interest");
     }
   }
 }
@@ -290,7 +354,7 @@ void Server::flush_client(Token which) {
   const bool want = !c->out.empty();
   if (want != c->want_write) {
     c->want_write = want;
-    if (!m_loop.modify(c->stream.native_handle(), which, want)) {
+    if (!m_loop.modify(c->stream.native_handle(), which, want, c->want_read)) {
       end(EndReason::NetworkError, "could not update epoll interest");
     }
   }
@@ -354,10 +418,6 @@ void Server::handle_command(std::string_view cmd) {
 // ---- market data and trades -------------------------------------------------
 
 void Server::on_quote(const codec::Quote& q, bool late) {
-  if (q.symbol != m_cfg.symbol) {
-    ++m_report.quotes_other;  // counted, then gone with this stack frame
-    return;
-  }
   ++m_report.quotes;
 
   if (late) {
@@ -394,10 +454,7 @@ void Server::on_quote(const codec::Quote& q, bool late) {
 }
 
 void Server::on_trade(const codec::Trade& t, bool late) {
-  if (t.symbol != m_cfg.symbol) {
-    ++m_report.trades_other;
-    return;
-  }
+
   ++m_report.trades;
   if (late) {
     ++m_report.trades_late;
@@ -445,11 +502,9 @@ void Server::end(EndReason reason, std::string detail) {
   m_shutdown_deadline = std::chrono::steady_clock::now() + m_cfg.drain_timeout;
 }
 
-// Clean end. Both clients stop at the file's last timestamp, so the last
-// message from one and the disconnect of the other arrive almost together.
-// Ending at the first disconnect would drop whatever the other client still
-// had in flight. Instead: stop accepting new clients and commands, and keep
-// processing the remaining client until it closes, or the drain timeout passes.
+// Clean end: Both clients have finished, or operator CLOSE. After a CLOSE the
+// clients may still have messages in flight, so keep processing until they hang up
+// or the drain timeout passes. No new clients or commands are accepted
 void Server::drain() {
   for (auto* listener : {&m_md_listener, &m_oe_listener}) {
     if (*listener) {
@@ -465,11 +520,15 @@ void Server::drain() {
   if (m_md && !m_md->peer_closed && !m_md->stream.shutdown_write()) {
     m_md->peer_closed = true;  // MD expects nothing from us: FIN is the whole message
   }
-  // No SessionControl CLOSE to the OE client here (an operator CLOSE already
-  // sent one). When a client leaves because its data ran out, the other is
-  // finishing the same file at the same instant: a CLOSE could reach it a few
-  // microseconds before its own last trade is due and cut that trade off. It
-  // closes by itself; the drain timeout bounds the wait if it doesn't.
+
+  // a client that never connected can't hold up the other one
+  if (!m_md) {
+    m_merge.quotes_done();
+  }
+  if (!m_oe) {
+    m_merge.trades_done();
+  }
+  release_ready();
 
   const auto deadline =
       m_shutdown_deadline.value_or(std::chrono::steady_clock::now() + m_cfg.drain_timeout);
@@ -490,6 +549,10 @@ void Server::drain() {
       }
     }
   }
+  // out of time: nothing more is coming, so release what is still held
+  m_merge.quotes_done();
+  m_merge.trades_done();
+  release_ready();
 }
 
 // Final close: flush what's queued, half-close each connection still open
@@ -520,6 +583,11 @@ void Server::close_all() {
     }
     if (c->peer_closed) {
       continue;
+    }
+    // a paused client must be read again, or its hang-up would go unnoticed
+    if (!m_loop.modify(c->stream.native_handle(), which, c->want_write)) {
+      c->peer_closed = true;
+        continue;
     }
     if (!c->out.flush(c->stream)) {
       c->peer_closed = true;

@@ -4,8 +4,9 @@ A single-instrument execution engine in C++23. It replays a firm's historical
 trades against the market's quotes to answer one question about each trade:
 should it have been taken, given the prices at that moment?
 
-**Works today:** the server receives both streams over TCP, keeps the best bid
-and offer and a rolling VWAP, and logs every event for an independent checker.
+**Works today:** the server receives both streams over TCP, merges them into
+timestamp order, keeps the best bid and offer and a rolling VWAP, and logs every
+event for an independent checker.
 
 **In progress (M3):** accepting or rejecting each trade by price band, maximum
 size and participation cap. Dashed lines below are not built yet.
@@ -25,6 +26,7 @@ flowchart LR
             OUT["Outbound messages<br/>SessionControl<br/>planned: NewOrder, Heartbeat"]
         end
         subgraph BIZ["Business layer"]
+            MERGE["Timestamp merge"]
             BOOK["L1 order book"]
             VWAP["Rolling VWAP"]
             DEC["Decision engine (planned)<br/>participation, price band, max quantity"]
@@ -35,10 +37,10 @@ flowchart LR
     CSV --> OE
     MD -- "quotes, one-way TCP" --> SOCK
     OE -- "trades, TCP" --> SOCK
-    SOCK --> FRAME --> PARSE
-    PARSE -- quotes --> BOOK
-    PARSE -- "quotes, trade times" --> VWAP
-    PARSE -. trades .-> DEC
+    SOCK --> FRAME --> PARSE --> MERGE
+    MERGE -- quotes --> BOOK
+    MERGE -- "quotes, trade times" --> VWAP
+    MERGE -. trades .-> DEC
     BOOK -.-> DEC
     VWAP -.-> DEC
     DEC -.-> OUT
@@ -53,67 +55,80 @@ flowchart LR
 
 ## Quick start
 
-Requires Linux (the server uses `epoll`) and Clang with libc++; see
-[Building](#building). The clients and most tests also build on macOS.
+The server needs Linux, because it uses `epoll`.
 
-## Dependencies
+**1. Install the dependencies** (Ubuntu 24.04 or later):
 
-These dependencies are provided with Ubuntu 26.04.1 in mind
 ```
 sudo apt install git make cmake g++ clang clang-tidy libc++-dev libc++abi-dev libclang-rt-dev python3
 ```
 
-Release build for a smaller compiled binary
+**2. Build:**
+
 ```
 cmake --preset release && cmake --build --preset release
 ```
 
-Start the server:
+**3. Start the server.** It waits for both clients:
 
 ```
 ./build/release/slipstream --symbol SYNTH4 --max-quantity 500 --participation-cap 0.15 \
-    --vwap-window-ms 30000 --band-bps 25.5
+    --vwap-window-ms 30000 --band-bps 25.5 --event-log events.csv
 ```
 
-In a second terminal, replay the sample file:
+**4. In a second terminal, replay the sample file:**
 
 ```
 ./build/release/slipstream_md_client --csv tests/data/small.csv &
 ./build/release/slipstream_oe_client --csv tests/data/small.csv
 ```
 
-The server's report should show 3 quotes, 2 trades and a final VWAP of 34.1994.
+The server prints its report and exits. It should show 3 quotes, 2 trades and a
+final VWAP of 34.1994.
 
-## Running it
-
-Start the server with an event log, replay the full file, then check the log.
-The full feed isn't committed, so put your copy at `data/QandT.csv`:
+**5. Check the server's log** against an independent calculation:
 
 ```
-./build/release/slipstream --symbol SYNTH1 --max-quantity 500 --participation-cap 0.15 \
-    --vwap-window-ms 30000 --band-bps 25.5 --event-log events.csv
-./build/release/slipstream_md_client --csv data/QandT.csv &
-./build/release/slipstream_oe_client --csv data/QandT.csv
-python3 tools/check_vwap.py --log events.csv --window-ms 30000 --csv data/QandT.csv
+python3 tools/check_vwap.py --log events.csv --window-ms 30000 --csv tests/data/small.csv
 ```
 
-### Server options
+It should print a line starting with `OK: 5 events`.
 
-Listener addresses are set with `--md-host/--md-port` and `--oe-host/--oe-port`;
-`--transport` accepts only `tcp` today. `--band-bps 25.5` and `--participation-cap 0.15` are
-parsed straight to fixed point (2550 hundredths of a bp, 1500 bps): no floats.
+## Options
 
-### Client options
+To replay your own file, pass it to both clients and the checker with `--csv`,
+and set the server's `--symbol` to one that is in it.
+
+### Server
 
 | Option | Meaning |
 |---|---|
+| `--symbol SYM` | The one symbol to trade (required) |
+| `--max-quantity N` | Largest trade to accept (required, used from M3) |
+| `--participation-cap F` | Largest share of volume to take, such as `0.15` (required, used from M3) |
+| `--band-bps BPS` | Price band around the VWAP, in basis points (required, used from M3) |
+| `--vwap-window-ms MS` | Length of the rolling VWAP window (required) |
+| `--event-log FILE` | Write every processed event to a CSV file |
+| `--md-host`, `--md-port` | Market-data listener (default `127.0.0.1`, 14200) |
+| `--oe-host`, `--oe-port` | Order-entry listener (default `127.0.0.1`, 14300) |
+| `--transport tcp` | Only `tcp` is supported today |
+| `--drain-ms MS` | At the end of a session, how long to wait for clients to close (default 2000) |
+
+Fractions are parsed straight to fixed point, never through floating point. While
+the server runs, type `HALT`, `OPEN` or `CLOSE` to control the session.
+
+### Clients
+
+| Option | Meaning |
+|---|---|
+| `--csv FILE` | The file to replay (required) |
 | `--host`, `--port` | Server address (default `127.0.0.1`, 14200 for MD, 14300 for OE) |
 | `--speed N` | Replay N times faster; `0` sends as fast as possible (default 1) |
 | `--symbol SYM` | Send only this symbol (default: every row) |
-| `--drain-ms MS` | After hanging up, how long to wait for the server to close (default 2000) |
 | `--heartbeat-ms MS` | While waiting for the next row, send a heartbeat this often (default 10, `0` = never; none are sent at `--speed 0`) |
+| `--drain-ms MS` | After hanging up, how long to wait for the server to close (default 2000) |
 | `--connect-retries N` | Connection attempts while the server starts (default 50) |
-| `--quiet` | Don't print each order |
+| `--quiet` | Don't print each message received |
 
 ## How it works
 
@@ -133,8 +148,7 @@ while it starts), and send their rows at the recorded spacing: a row stamped
   CLOSE stops it sending.
 - **Teardown:** each client stays connected until the file's last timestamp,
   then half-closes (`shutdown(SHUT_WR)`) and keeps reading until the server
-  closes. Since the server ends the session when either client leaves, a
-  client that hung up after its own last row would cut off the other one.
+  closes.
 - **Heartbeats:** while waiting for its next row, each client sends one every
   10 ms, promising that nothing earlier will follow.
 - **Networking details:**
@@ -191,7 +205,25 @@ back into frames, and `dispatch()` decodes each one and passes it to its handler
   `SessionControl` (the decisions they gate arrive in M3); `CLOSE` sends
   `SessionControl` CLOSE and ends the session.
 
-### 4. Quotes update the book and the VWAP
+### 4. Events are put in timestamp order
+
+Quotes and trades arrive on two connections that nothing keeps in step, so the
+server merges them by timestamp before processing anything.
+
+- **One slot per stream.** An event waits in its slot until nothing earlier can
+  still arrive on the other connection. Heartbeats and other symbols count as
+  progress, so a quiet stream doesn't hold up the other one.
+- **Quotes go first on a tie.** A trade is judged against every quote up to and
+  including its own timestamp.
+- **A full slot pauses that socket.** The rest waits in the kernel's buffers, so
+  there is no queue and no allocation.
+- **The result doesn't depend on arrival order.** The same file gives the same
+  log at any replay speed, whichever client starts first. Receive times differ.
+
+"Now" is the largest timestamp processed so far and **never moves backwards**. A
+late event is still processed, and counted as a *clock regression* in the report.
+
+### 5. Quotes update the book and the VWAP
 
 The book holds the latest best bid and offer. Each quote replaces it, unless the
 quote is older than the one already there. The benchmark each trade will be
@@ -222,18 +254,6 @@ judged against is the rolling VWAP:
   until that quote would have aged out, and a wrong benchmark is worse than no
   trade, so overflow ends the session with a non-zero exit.
 
-### 5. The feed clock sets "now"
-
-Events are processed in **arrival order** today. M3 replaces this with a merge
-by timestamp, because a correct reference price is worth a short wait.
-
-"Now" is the largest timestamp seen on
-either connection and **never moves backwards**. An event stamped earlier than
-now (a trade overtaken by a quote from the other client) is still processed and
-counted as a *clock regression* in the report. Because the order depends on
-arrival, the event log records the exact sequence processed, which is what the
-checker replays.
-
 ### 6. Every event is logged
 
 `--event-log FILE` writes one CSV line per processed event, in processing
@@ -245,11 +265,10 @@ exporter later. Lines are formatted into a stack buffer, with no allocation.
 
 ### 7. The session ends cleanly
 
-- **Clean end** (a client disconnects, or operator CLOSE): no new clients or
-  commands, but the remaining client's messages are **still processed** until
-  it closes or the drain timeout passes. Both clients finish at the file's last
-  timestamp, so one client's last messages and the other's disconnect arrive
-  together; ending at the first disconnect would drop them.
+- **Clean end** (both clients have finished, or operator `CLOSE`): one client
+  finishing early doesn't end the session. After a `CLOSE`, messages already on
+  their way are **still processed** until the clients hang up or the drain
+  timeout passes.
 - **Error end** (protocol violation, window overflow, slow consumer): stop
   processing at once.
 - Either way, queued output is flushed, each connection is half-closed, and the
@@ -265,7 +284,7 @@ slipstream/
 │   ├── clients/     market-data and order-entry clients
 │   ├── codec/       bytes to messages and back
 │   ├── core/        exact decimals and 128-bit integers
-│   ├── engine/      book, VWAP and feed clock
+│   ├── engine/      merge, book, VWAP and feed clock
 │   ├── net/         TCP sockets and buffers
 │   ├── replay/      CSV loading and pacing
 │   └── server/      epoll loop, sessions, event log
@@ -337,7 +356,8 @@ is the only Linux-only folder.
    `trade_id` points back at the row that produced it.
 7. **Both clients pace from the file's first row** (whatever its type), so
    their schedules line up even though each sends only its own rows. Clients
-   started at different moments are skewed by the gap between their starts.
+   started at different moments are skewed by the gap between their starts; the
+   merge corrects for that.
 8. **Prices have at most 4 decimal places.** A fifth digit is rejected, not
    rounded, since the fixed-point scale can't represent it.
 9. **The VWAP is built from quotes only** because the feed has no market trades:
@@ -350,7 +370,7 @@ is the only Linux-only folder.
     and crossed (bid > ask) quotes are kept and flagged. M3 acts only on a
     valid book. A side with size but a price of zero or less marks the book
     `bad_price`. That quote is logged but left out of the VWAP.
-12. **A late event doesn't end the session** Late means stamped earlier than
+12. **A late event doesn't end the session.** Late means stamped earlier than
     something already received on the same connection. A late quote counts if it
     is still inside the window and is otherwise dropped; it never replaces a
     newer book. The report counts late quotes, late trades and dropped quotes.
@@ -360,30 +380,29 @@ is the only Linux-only folder.
 - **Equal-weight VWAP measures update frequency, not volume or time.** A quote
   that rests unchanged for 25 s counts once; twenty updates in one second count
   twenty times. It's the benchmark this project uses, so it's a known limit.
-- **Results depend on arrival order across the two connections.** If one client
-  starts late, trades are judged against the wrong quotes. The report's *clock
-  regressions* count shows how often it happened. The timestamp merge (M3)
-  fixes this.
+- **A session waits for both clients.** If one freezes or never connects, events
+  are held until the operator types `CLOSE`. A silence timeout (M3) fixes this.
 - **Logging happens on the hot path** (formatted into a stack buffer, written
   through a 1 MiB stdio buffer). Its cost is measured in M4; moving it to a
-  separate thread is in `docs/performance-backlog.md`.
+  separate thread is planned after that.
 
 ### Decided for M3, not built yet
 
-- **Event order:** merge the two streams by timestamp, quotes first on ties.
-- **Late trades:** Judged like any other, and flagged as late
+- **Late trades:** judged like any other, and flagged as late.
 - **Participation:** counts all trades since the session started.
 - **Warm-up:** starts at the symbol's first quote and lasts one window.
 
-## Building
+## Development builds
 
-Requires CMake 3.25+ and Clang/LLVM (libFuzzer and clang-tidy are LLVM-only).
-The presets build against libc++.
+The quick start uses the `release` preset. For development, use `debug`, which
+also builds and runs the tests:
 
 ```
-cmake --preset debug   && cmake --build --preset debug && ctest --preset debug
-cmake --preset release && cmake --build --preset release
+cmake --preset debug
+cmake --build --preset debug && ctest --preset debug --timeout 10
 ```
+
+Every preset needs CMake 3.25+ and Clang with libc++.
 
 | Preset | What it does |
 |---|---|
@@ -392,18 +411,9 @@ cmake --preset release && cmake --build --preset release
 | `tidy` | Runs clang-tidy (`.clang-tidy`) on every source as it compiles |
 | `fuzz` | Builds the libFuzzer target |
 
-**macOS:** install Homebrew's LLVM (`brew install llvm`). Apple's clang has no
-libFuzzer or clang-tidy. Point the build at it in a local, untracked
-`CMakeUserPresets.json`:
-
-```json
-{ "version": 6, "configurePresets": [ { "name": "mac", "inherits": "debug",
-  "cacheVariables": {
-    "CMAKE_CXX_COMPILER": "/opt/homebrew/opt/llvm/bin/clang++",
-    "CLANG_TIDY_EXE": "/opt/homebrew/opt/llvm/bin/clang-tidy" } } ] }
-```
-
-**Ubuntu 24.04:** `sudo apt install cmake clang libc++-18-dev libc++abi-18-dev libunwind-18-dev libclang-rt-18-dev clang-tidy`
+**macOS:** the `debug` preset builds the clients and most tests with Apple's
+clang; the server needs Linux. The `tidy` and `fuzz` presets need Homebrew's LLVM
+(`brew install llvm`), because Apple's clang has no libFuzzer or clang-tidy.
 
 ## Testing
 
@@ -425,10 +435,11 @@ libFuzzer or clang-tidy. Point the build at it in a local, untracked
   that check the running sum against a fresh recomputation every step.
 - **Server:** the test plays both clients over loopback. It covers a worked
   VWAP example over the wire, symbol filtering, empty quotes, eviction triggered by
-  a trade, the clock never moving backwards, late events, bad prices, wrong message
+  a trade, processing in timestamp order, late events, bad prices, wrong message
   types and malformed frames ending the session, window overflow, clients connecting
   in either order, HALT/CLOSE from the console, the exact event log contents, and a
-  regression test for messages in flight when the other client leaves.
+  regression test for messages in flight when the other client leaves. The merge is
+  also tested alone: 500 random arrival orders must all give the same output.
 - **Reference checker:** `tools/check_vwap.py` recomputes every logged value
   with exact fractions, sharing no code with the engine, and checks the logged
   inputs against the CSV. The full 10,000-event feed, replayed through the real
@@ -460,4 +471,4 @@ committed seeds and is only read.
 | M1 | Codec, frame parser, CSV replay clients (MD and OE) | Done |
 | M2 | Server, L1 book, rolling VWAP (O(1) amortized ring buffer) | Done |
 | M3 | Timestamp merge, warm-up, price band, max quantity, participation cap | In progress |
-| M4 | Latency measurement, logging thread, UDP multicast with sequence numbers (see `docs/performance-backlog.md`) | |
+| M4 | Latency measurement, logging thread, UDP multicast with sequence numbers | Planned |

@@ -32,7 +32,7 @@ std::expected<OeStats, std::string> run_oe_client(const ClientConfig& cfg,
   // clients share one time origin.
   const std::uint64_t first_ts = events.empty() ? 0 : replay::timestamp_of(events.front());
   // Stay connected until the file's last row is due, not just our last trade:
-  // the server ends the session when either client leaves.
+  // heartbeats keep telling the server how far this stream has got.
   const std::uint64_t last_ts = events.empty() ? 0 : replay::timestamp_of(events.back());
 
   auto stream = net::TcpStream::connect(cfg.host, cfg.port, cfg.retry);

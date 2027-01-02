@@ -3,8 +3,8 @@
 // server runs on its own thread; operator commands go through a pipe that
 // stands in for stdin.
 //
-// Arrival order across the two connections is not guaranteed, so tests that
-// depend on a quote being processed before a trade pause briefly between them.
+// The server orders events by timestamp, so it doesn't matter which connection a
+// test sends on first. An event is held until the other stream has passed it.
 
 #include <gtest/gtest.h>
 #include <unistd.h>
@@ -117,6 +117,12 @@ void send(net::TcpStream& s, const M& m) {
   ASSERT_TRUE(net::send_message(s, m).has_value());
 }
 
+// The session ends once both clients have hung up.
+void hang_up(net::TcpStream& md, net::TcpStream& oe) {
+  ASSERT_TRUE(md.shutdown_write().has_value());
+  ASSERT_TRUE(oe.shutdown_write().has_value());
+}
+
 // Reads frames until the server closes, returning every SessionControl seen.
 std::vector<codec::SessionControl> read_until_closed(net::TcpStream& s) {
   std::vector<codec::SessionControl> seen;
@@ -145,12 +151,13 @@ std::vector<codec::SessionControl> read_until_closed(net::TcpStream& s) {
 TEST(Server, ComputesTheExampleVwap) {
   Harness h{base_config()};
   auto md = h.connect_md();
+  auto oe = h.connect_oe();
   send(md, quote("SYNTH1", 1 * kSec, 200, 200'000, 300, 210'000));
   send(md, quote("SYNTH1", 2 * kSec, 250, 220'000, 400, 250'000));
-  ASSERT_TRUE(md.shutdown_write().has_value());
+  hang_up(md, oe);
 
   const auto& r = h.finish();
-  EXPECT_EQ(r.reason, EndReason::MdDisconnected);
+  EXPECT_EQ(r.reason, EndReason::ClientsFinished);
   EXPECT_EQ(r.quotes, 2u);
   EXPECT_EQ(r.window_count, 2u);
   EXPECT_EQ(r.vwap_px, 222231);  // $22.2231
@@ -159,9 +166,10 @@ TEST(Server, ComputesTheExampleVwap) {
 TEST(Server, OtherSymbolsAreCountedAndDropped) {
   Harness h{base_config()};
   auto md = h.connect_md();
+  auto oe = h.connect_oe();
   send(md, quote("SYNTH2", 1 * kSec, 10, 100, 10, 101));
   send(md, quote("SYNTH1", 1 * kSec, 10, 100, 10, 102));
-  ASSERT_TRUE(md.shutdown_write().has_value());
+  hang_up(md, oe);
 
   const auto& r = h.finish();
   EXPECT_EQ(r.quotes, 1u);
@@ -172,8 +180,9 @@ TEST(Server, OtherSymbolsAreCountedAndDropped) {
 TEST(Server, EmptyQuoteUpdatesNothingInTheWindow) {
   Harness h{base_config()};
   auto md = h.connect_md();
+  auto oe = h.connect_oe();
   send(md, quote("SYNTH1", 1 * kSec, 0, 100, 0, 101));
-  ASSERT_TRUE(md.shutdown_write().has_value());
+  hang_up(md, oe);
 
   const auto& r = h.finish();
   EXPECT_EQ(r.quotes_empty, 1u);
@@ -184,11 +193,12 @@ TEST(Server, EmptyQuoteUpdatesNothingInTheWindow) {
 TEST(Server, BadPriceQuoteStaysOutOfTheWindow) {
     Harness h{base_config()};
     auto md = h.connect_md();
+    auto oe = h.connect_oe();
     send(md, quote("SYNTH1", 1 * kSec, 10, -5, 10, 10));
-    ASSERT_TRUE(md.shutdown_write().has_value());
+    hang_up(md, oe);
 
     const auto& r = h.finish();
-    EXPECT_EQ(r.reason, EndReason::MdDisconnected);
+    EXPECT_EQ(r.reason, EndReason::ClientsFinished);
     EXPECT_EQ(r.quotes_bad_price, 1u);
     EXPECT_EQ(r.window_count, 0u);
 }
@@ -197,12 +207,13 @@ TEST(Server, BadPriceQuoteStaysOutOfTheWindow) {
 TEST(Server, LateQuoteInsideTheWindowCounts) {
   Harness h{base_config()};
   auto md = h.connect_md();
+  auto oe = h.connect_oe();
   send(md, quote("SYNTH1", 2 * kSec, 10, 200, 10, 200));
   send(md, quote("SYNTH1", 1 * kSec, 10, 100, 10, 100));
-  ASSERT_TRUE(md.shutdown_write().has_value());
+  hang_up(md, oe);
 
   const auto& r = h.finish();
-  EXPECT_EQ(r.reason, EndReason::MdDisconnected);
+  EXPECT_EQ(r.reason, EndReason::ClientsFinished);
   EXPECT_EQ(r.quotes_late, 1u);
   EXPECT_EQ(r.quotes_expired, 0u);
   EXPECT_EQ(r.vwap_px, 150);
@@ -215,12 +226,13 @@ TEST(Server, QuoteOlderThanTheWindowIsDroppedAndCounted) {
   cfg.vwap_window_ms = 1000;
   Harness h{cfg};
   auto md = h.connect_md();
+  auto oe = h.connect_oe();
   send(md, quote("SYNTH1", 5 * kSec, 10, 200, 10, 200));
   send(md, quote("SYNTH1", 1 * kSec, 10, 100, 10, 100));
-  ASSERT_TRUE(md.shutdown_write().has_value());
+  hang_up(md, oe);
 
   const auto& r = h.finish();
-  EXPECT_EQ(r.reason, EndReason::MdDisconnected);
+  EXPECT_EQ(r.reason, EndReason::ClientsFinished);
   EXPECT_EQ(r.quotes_expired, 1u);
   EXPECT_EQ(r.window_count, 1u);
   EXPECT_EQ(r.vwap_px, 200);
@@ -228,13 +240,14 @@ TEST(Server, QuoteOlderThanTheWindowIsDroppedAndCounted) {
 
 TEST(Server, LateTradeIsCountedAndTheSessionContinues) {
   Harness h{base_config()};
+  auto md = h.connect_md();
   auto oe = h.connect_oe();
   send(oe, trade("SYNTH1", 2 * kSec, 10, 100));
   send(oe, trade("SYNTH1", 1 * kSec, 10, 100));
-  ASSERT_TRUE(oe.shutdown_write().has_value());
+  hang_up(md, oe);
 
   const auto& r = h.finish();
-  EXPECT_EQ(r.reason, EndReason::OeDisconnected);
+  EXPECT_EQ(r.reason, EndReason::ClientsFinished);
   EXPECT_EQ(r.trades, 2u);
   EXPECT_EQ(r.trades_late, 1u);
 }
@@ -247,29 +260,31 @@ TEST(Server, TradeAdvancesTheClockAndEvictsStaleQuotes) {
   auto md = h.connect_md();
   auto oe = h.connect_oe();
   send(md, quote("SYNTH1", 0, 10, 100, 10, 101));
-  std::this_thread::sleep_for(50ms);  // let the quote be processed first
   send(oe, trade("SYNTH1", 5 * kSec, 10, 101));
-  ASSERT_TRUE(oe.shutdown_write().has_value());
+  hang_up(md, oe);
 
   const auto& r = h.finish();
-  EXPECT_EQ(r.reason, EndReason::OeDisconnected);
+  EXPECT_EQ(r.reason, EndReason::ClientsFinished);
   EXPECT_EQ(r.trades, 1u);
   EXPECT_EQ(r.window_count, 0u);
   EXPECT_FALSE(r.vwap_px.has_value());
 }
 
-TEST(Server, ClockNeverMovesBackwards) {
+// The quote arrives first but is stamped later, so the trade must be processed
+// first. Handled in arrival order, the trade would count as a clock regression.
+TEST(Server, EventsAreProcessedInTimestampOrder) {
   Harness h{base_config()};
   auto md = h.connect_md();
   auto oe = h.connect_oe();
   send(md, quote("SYNTH1", 5 * kSec, 10, 100, 10, 101));
   std::this_thread::sleep_for(50ms);
-  send(oe, trade("SYNTH1", 4 * kSec, 10, 101));  // stamped earlier, arrives later
-  ASSERT_TRUE(oe.shutdown_write().has_value());
+  send(oe, trade("SYNTH1", 4 * kSec, 10, 101));
+  hang_up(md, oe);
 
   const auto& r = h.finish();
-  EXPECT_EQ(r.clock_regressions, 1u);
-  EXPECT_EQ(r.window_count, 1u);  // nothing evicted by the late trade
+  EXPECT_EQ(r.quotes, 1u);
+  EXPECT_EQ(r.trades, 1u);
+  EXPECT_EQ(r.clock_regressions, 0u);
 }
 
 TEST(Server, WrongMessageTypeOnAConnectionEndsTheSession) {
@@ -295,6 +310,8 @@ TEST(Server, MalformedFrameEndsTheSession) {
 TEST(Server, FullWindowFailsClosed) {
   Harness h{base_config()};
   auto md = h.connect_md();
+  auto oe = h.connect_oe();
+  ASSERT_TRUE(oe.shutdown_write().has_value());  // nothing holds the quotes back
   // capacity + 1 quotes, all in the same instant: none can be evicted
   std::vector<std::byte> burst;
   for (std::size_t i = 0; i <= Server::kWindowCapacity; ++i) {
@@ -314,7 +331,7 @@ TEST(Server, ClientsMayConnectInEitherOrder) {
   auto oe = h.connect_oe();  // OE first
   auto md = h.connect_md();
   send(md, quote("SYNTH1", 1 * kSec, 10, 100, 10, 102));
-  ASSERT_TRUE(md.shutdown_write().has_value());
+  hang_up(md, oe);
 
   const auto& r = h.finish();
   EXPECT_EQ(r.quotes, 1u);
@@ -351,10 +368,9 @@ TEST(Server, EventLogRecordsEveryProcessedEventExactly) {
     send(md, quote("SYNTH1", 1 * kSec, 200, 200'000, 300, 210'000));
     send(md, quote("SYNTH2", 1 * kSec, 10, 100, 10, 101));  // dropped: not logged
     send(md, quote("SYNTH1", 2 * kSec, 250, 220'000, 400, 250'000));
-    std::this_thread::sleep_for(50ms);
     send(oe, trade("SYNTH1", 3 * kSec, 10, 200'000));
     send(oe, trade("SYNTH1", 2 * kSec, 10, 200'000));       // late
-    ASSERT_TRUE(oe.shutdown_write().has_value());
+    hang_up(md, oe);
     (void)h.finish();
   }
 
@@ -399,7 +415,7 @@ TEST(Server, MessagesInFlightWhenTheOtherClientLeavesAreStillProcessed) {
   ASSERT_TRUE(md.shutdown_write().has_value());
 
   const auto& r = h.finish();
-  EXPECT_EQ(r.reason, EndReason::OeDisconnected);
+  EXPECT_EQ(r.reason, EndReason::ClientsFinished);
   EXPECT_EQ(r.quotes, 200u);
 }
 

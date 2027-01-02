@@ -1,6 +1,6 @@
 #pragma once
 
-// CSV log of every processed event, in processing (arrival) order.
+// CSV log of every processed event, in processing order.
 //
 // Every number is the exact integer the engine used (prices x10^4, per-quote
 // VWAPs x10^8, the window sum x10^8), so an independent checker can recompute

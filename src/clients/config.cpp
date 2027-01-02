@@ -94,7 +94,7 @@ std::string client_usage(std::string_view program, std::uint16_t default_port) {
       "  --speed N         replay N x faster than recorded; 0 = no waiting (default 1)\n"
       "  --symbol SYM      send only this symbol (default: all)\n"
       "  --drain-ms MS     after the last row, wait this long for the server to close (default 2000)\n"
-      "  --heartbeat-ms send a heartbeat this often while waiting; 0 = never (default 10)\n"
+      "  --heartbeat-ms MS  send a heartbeat this often while waiting; 0 = never (default 10)\n"
       "  --connect-retries N  connection attempts while the server starts (default 50)\n"
       "  --quiet           don't print each message received",
       program, default_port);

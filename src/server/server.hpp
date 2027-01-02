@@ -21,6 +21,7 @@
 #include "codec/frame_parser.hpp"
 #include "engine/feed_clock.hpp"
 #include "engine/l1_book.hpp"
+#include "engine/stream_merge.hpp"
 #include "engine/vwap_window.hpp"
 #include "net/out_buffer.hpp"
 #include "net/tcp.hpp"
@@ -59,9 +60,9 @@ private:
     explicit Connection(net::TcpStream s) noexcept : stream(std::move(s)) {}
     net::TcpStream stream;
     codec::FrameParser parser;
-    std::uint64_t last_ts_ns = 0;  // newest timestamp seen on this stream
     net::OutBuffer<kOutBufferBytes> out;
     bool want_write = false;   // registered for EPOLLOUT
+    bool want_read = true;    // false while this stream's slot is full
     bool peer_closed = false;  // the client sent FIN
   };
 
@@ -73,11 +74,14 @@ private:
   void on_ready(const EventLoop::Ready& r);
   void accept_client(Token listener);
   void read_client(Token which);
+  void fill_slot(Token which);
+  void release_ready();
+  void update_reading(Token which);
   void flush_client(Token which);
   void read_control();
   void handle_command(std::string_view cmd);
 
-  void on_quote(const codec::Quote& qi, bool late);
+  void on_quote(const codec::Quote& q, bool late);
   void on_trade(const codec::Trade& t, bool late);
   void send_to_oe(const codec::SessionControl& msg);
 
@@ -101,6 +105,7 @@ private:
   std::array<char, 256> m_cmd{};
   std::size_t m_cmd_len = 0;
 
+  engine::StreamMerge m_merge;
   engine::L1Book m_book;
   engine::VwapWindow<kWindowCapacity> m_window;
   engine::FeedClock m_clock;
@@ -112,9 +117,8 @@ private:
   std::chrono::steady_clock::time_point m_start;
 
   // Running: normal operation.
-  // Draining: a clean end (a client left, or operator CLOSE). No new clients or
-  //   commands, but messages the remaining client already sent are still
-  //   processed until it closes: they were sent before it knew the session ended.
+  // Draining: a clean end (both clients finished, or operator CLOSE). No new
+  //   clients or commands, but messages already sent are still processed.
   // Stopping: an error end (fail closed). Nothing more is processed.
   enum class State : std::uint8_t { Running, Draining, Stopping };
 

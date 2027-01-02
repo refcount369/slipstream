@@ -34,8 +34,10 @@ public:
   // token is returned with every readiness report for fd
   [[nodiscard]] std::expected<void, net::NetError> add(int fd, std::uint64_t token,
                                                        bool want_write = false) noexcept;
+  // want_read = false pauses reading: unread data waits in the kernel's buffer
   [[nodiscard]] std::expected<void, net::NetError> modify(int fd, std::uint64_t token,
-                                                          bool want_write) noexcept;
+                                                          bool want_write,
+                                                          bool want_read = true) noexcept;
   void remove(int fd) noexcept;
 
   // Blocks until something is ready or timeout_ms passes (-1 = no timeout).

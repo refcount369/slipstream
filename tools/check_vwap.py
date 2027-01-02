@@ -2,7 +2,7 @@
 """Independent check of a slipstream event log.
 
 Recomputes, from scratch and with exact fractions, every number the server
-logged, line by line in the server's own processing order (arrival order):
+logged, line by line in the server's own processing order:
 
   - each quote's VWAP at x10^8, rounded to nearest, ties to even
   - the feed clock: the largest timestamp seen so far, never moving backwards
@@ -18,7 +18,7 @@ altered on the wire.
 Shares no code with the C++ engine. Exit status 0 means every line matched.
 
 usage:
-  python3 tools/check_vwap.py --log events.csv --window-ms 30000 [--csv data/QandT.csv]
+  python3 tools/check_vwap.py --log events.csv --window-ms 30000 [--csv tests/data/small.csv]
   python3 tools/check_vwap.py --self-test
 """
 

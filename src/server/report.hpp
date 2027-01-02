@@ -13,8 +13,7 @@
 namespace slipstream::server {
 
 enum class EndReason : std::uint8_t {
-  MdDisconnected,     // market-data client closed: normal end of a replay
-  OeDisconnected,     // order-entry client closed: normal end of a replay
+  ClientsFinished,    // both clients closed: normal end of a replay
   OperatorClose,      // CLOSE typed on the console
   ProtocolViolation,  // malformed frame, or a message type that doesn't belong on that connection
   WindowOverflow,     // VWAP window full: fail closed rather than publish a wrong benchmark
@@ -25,10 +24,8 @@ enum class EndReason : std::uint8_t {
 
 [[nodiscard]] constexpr std::string_view to_string(EndReason r) noexcept {
   switch (r) {
-  case EndReason::MdDisconnected:
-    return "market-data client disconnected";
-  case EndReason::OeDisconnected:
-    return "order-entry client disconnected";
+  case EndReason::ClientsFinished:
+    return "both clients finished";
   case EndReason::OperatorClose:
     return "operator CLOSE";
   case EndReason::ProtocolViolation:
@@ -47,8 +44,7 @@ enum class EndReason : std::uint8_t {
 
 // normal ends exit 0; everything else exits non-zero
 [[nodiscard]] constexpr bool is_clean(EndReason r) noexcept {
-  return r == EndReason::MdDisconnected || r == EndReason::OeDisconnected ||
-         r == EndReason::OperatorClose;
+  return r == EndReason::ClientsFinished || r == EndReason::OperatorClose;
 }
 
 struct SessionReport {

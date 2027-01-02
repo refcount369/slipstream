@@ -65,9 +65,8 @@ std::expected<MdStats, std::string> run_md_client(const ClientConfig& cfg,
       }
       ++stats.quotes_sent;
     }
-    // hand up when the file ends, not when our last quote is sent: the server
-    // ends the session when either client disconnects, so leaving early would
-    // cut off the OE client's remaining trades
+    // Stay until the file ends, not just our last quote: heartbeats keep telling
+    // the server how far this stream has got.
     if (auto waited = wait_until_due(replay::timestamp_of(events.back())); !waited) {
       return send_failed(waited.error());
     }
